@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Inter, Noto_Sans_Bengali } from "next/font/google";
 import "./globals.css";
 
@@ -9,9 +9,25 @@ const notoBn = Noto_Sans_Bengali({
   variable: "--font-noto-bn",
 });
 
+export const viewport: Viewport = {
+  themeColor: "#0F5132",
+  width: "device-width",
+  initialScale: 1,
+};
+
 export const metadata: Metadata = {
-  title: "SPARC Study Circle — অ্যাডমিন ও মেন্টর পোর্টাল",
-  description: "বই পড়তে পড়তে লেখা শেখা — SPARC Study Circle একাডেমিক অ্যাডমিন, মেন্টর ও প্রতিনিধি পোর্টাল",
+  title: "SPARC Study Circle — ওয়েব অ্যাপ, স্টাডি সার্কেল ও গবেষণা প্ল্যাটফর্ম",
+  description:
+    "বই পড়তে পড়তে লেখা শেখা — SPARC Study Circle একাডেমিক পাঠ, Read-Along অডিও, স্টাডি সার্কেল, কুইজ ও গবেষণা প্রবন্ধ লেখার পূর্ণাঙ্গ ওয়েব অ্যাপ ও অ্যাডমিন পোর্টাল।",
+  icons: {
+    icon: "/icon.svg",
+    apple: "/icon.svg",
+  },
+  appleWebApp: {
+    capable: true,
+    title: "SPARC Circle",
+    statusBarStyle: "default",
+  },
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

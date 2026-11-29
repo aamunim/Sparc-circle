@@ -73,10 +73,17 @@ export function Btn({
   );
 }
 
-export function Pill({ children, tone = "slate" }: { children: React.ReactNode; tone?: "slate" | "green" | "red" | "amber" | "blue" }) {
+export function Pill({
+  children,
+  tone = "slate",
+}: {
+  children: React.ReactNode;
+  tone?: "slate" | "green" | "emerald" | "red" | "amber" | "blue";
+}) {
   const t = {
     slate: "bg-slate-100 text-slate-800",
     green: "bg-emerald-100 text-emerald-900",
+    emerald: "bg-emerald-100 text-emerald-900",
     red: "bg-red-100 text-red-800",
     amber: "bg-amber-100 text-amber-900",
     blue: "bg-sky-100 text-sky-900",
