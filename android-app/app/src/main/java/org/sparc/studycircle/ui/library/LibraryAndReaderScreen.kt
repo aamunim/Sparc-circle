@@ -689,7 +689,7 @@ private fun SmartPaperReaderView(
                         bookTitle = book.title,
                         bookAuthor = book.author,
                         chapters = book.chapters,
-                        cloudPdfUrl = book.pdfUrl,
+                        cloudPdfUrl = chapter.chapterPdfUrl.ifBlank { book.pdfUrl },
                         paperTheme = ui.readerPaperTheme,
                         trimMargins = ui.pdfTrimMargins,
                         scrollVertical = ui.pdfScrollVertical,

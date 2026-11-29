@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { BookPlus, Edit3, FileQuestion, Headphones, Layers, Plus, Trash2 } from "lucide-react";
 import { friendlyError, server } from "@/lib/server";
 import { AI_GENERATOR_PROMPT_BN, parseTemplate, ParsedTemplate, SAMPLE_TEMPLATE_BN } from "@/lib/templateParser";
 import {
@@ -41,8 +42,15 @@ interface ChapterRow {
   audio_duration_seconds?: number | null;
   content_mode?: ChapterContentMode;
   full_text_content?: string;
+  chapter_pdf_url?: string | null;
   word_timestamps?: WordCue[];
+  flash_notes?: string[];
+  writing_task_prompt?: string;
+  writing_min_words?: number;
+  writing_max_words?: number;
 }
+
+type StudioSubView = "catalog" | "new_book" | "chapter_editor" | "quiz_importer";
 
 async function readAudioDurationMs(file: File): Promise<number> {
   return new Promise((resolve) => {
@@ -62,13 +70,29 @@ async function readAudioDurationMs(file: File): Promise<number> {
   });
 }
 
+async function uploadStorageFile(bucket: "sparc-books" | "sparc-audio", folder: string, file: File): Promise<string> {
+  const sb = server();
+  const ts = Date.now();
+  const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+  const path = `${folder}/${ts}_${Math.floor(Math.random() * 1000)}_${safeName}`;
+  const up = await sb.storage.from(bucket).upload(path, file, { upsert: true });
+  if (up.error) throw up.error;
+  return sb.storage.from(bucket).getPublicUrl(path).data.publicUrl;
+}
+
 export default function LibraryTab({ me, notify }: TabProps) {
   const canEdit = me.access === "admin" || me.access === "sparc_rep" || me.access === "supervisor";
   const isAdmin = me.access === "admin";
+
   const [books, setBooks] = useState<BookRow[]>([]);
   const [chapters, setChapters] = useState<Record<string, ChapterRow[]>>({});
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
+
+  const [subView, setSubView] = useState<StudioSubView>("catalog");
+  const [selectedBookId, setSelectedBookId] = useState<string>("");
+  const [selectedChapterNo, setSelectedChapterNo] = useState<number>(1);
+  const [editingBook, setEditingBook] = useState<BookRow | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -82,10 +106,13 @@ export default function LibraryTab({ me, notify }: TabProps) {
       if (be) throw be;
       const list = (bs ?? []) as BookRow[];
       setBooks(list);
-      if (list.length) {
+      if (list.length > 0) {
+        setSelectedBookId((prev) => (prev && list.some((b) => b.id === prev) ? prev : list[0].id));
         const { data: chs } = await sb
           .from("chapters")
-          .select("id,book_id,chapter_no,title,type,total_pages,total_marks,pass_marks,audio_summary_url,audio_duration_seconds,content_mode,full_text_content,word_timestamps")
+          .select(
+            "id,book_id,chapter_no,title,type,total_pages,total_marks,pass_marks,audio_summary_url,audio_duration_seconds,content_mode,full_text_content,chapter_pdf_url,word_timestamps,flash_notes,writing_task_prompt,writing_min_words,writing_max_words"
+          )
           .in("book_id", list.map((b) => b.id))
           .order("chapter_no");
         const grouped: Record<string, ChapterRow[]> = {};
@@ -105,295 +132,772 @@ export default function LibraryTab({ me, notify }: TabProps) {
     load();
   }, [load]);
 
+  const openChapterEditorFor = (bookId: string, chNo: number) => {
+    setSelectedBookId(bookId);
+    setSelectedChapterNo(chNo);
+    setSubView("chapter_editor");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const openQuizImporterFor = (bookId: string, chNo: number) => {
+    setSelectedBookId(bookId);
+    setSelectedChapterNo(chNo);
+    setSubView("quiz_importer");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const handleDeleteChapter = async (bookId: string, chNo: number) => {
+    if (!window.confirm(`আপনি কি নিশ্চিতভাবে অধ্যায় ${chNo} মুছে ফেলতে চান?`)) return;
+    try {
+      const { error } = await server().rpc("delete_chapter_admin_rpc", {
+        p_book_id: bookId,
+        p_chapter_no: chNo,
+      });
+      if (error) throw error;
+      notify(`✓ অধ্যায় ${chNo} মুছে ফেলা হয়েছে।`);
+      load();
+    } catch (e) {
+      notify(friendlyError(e), "err");
+    }
+  };
+
+  const handleDeleteBook = async (book: BookRow) => {
+    if (!window.confirm(`সতর্কতা: "${book.title}" বইটি এবং এর সব অধ্যায় ও প্রশ্ন স্থায়ীভাবে মুছে যাবে। নিশ্চিত?`)) return;
+    try {
+      const { error } = await server().rpc("delete_book_admin_rpc", { p_book_id: book.id });
+      if (error) throw error;
+      notify(`✓ "${book.title}" বইটি মুছে ফেলা হয়েছে।`);
+      load();
+    } catch (e) {
+      notify(friendlyError(e), "err");
+    }
+  };
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <SectionTitle onRefresh={load} loading={loading}>
-        📚 লাইব্রেরি ও Read-Along টেক্সট স্টুডিও ({books.length} টি বই/প্রবন্ধ)
+        📚 পূর্ণাঙ্গ বই ও বহু-অধ্যায় (Multi-Chapter) লাইব্রেরি স্টুডিও ({books.length} টি বই)
       </SectionTitle>
+
+      {/* Clear 4-Mode Studio Sub-Navigation */}
+      <div className="bg-white border border-slate-200 rounded-xl p-1.5 flex flex-wrap gap-1.5 shadow-sm">
+        <SubNavBtn active={subView === "catalog"} onClick={() => setSubView("catalog")} icon={Layers}>
+          বই ও সব অধ্যায় তালিকা ({books.length})
+        </SubNavBtn>
+        {isAdmin && (
+          <SubNavBtn active={subView === "new_book"} onClick={() => setSubView("new_book")} icon={BookPlus}>
+            + নতুন বই ও একসাথে বহু-অধ্যায় প্রকাশ
+          </SubNavBtn>
+        )}
+        {canEdit && (
+          <SubNavBtn active={subView === "chapter_editor"} onClick={() => setSubView("chapter_editor")} icon={Headphones}>
+            অধ্যায় আপলোডার (অধ্যায় ১, ২, ৩...N) ও অডিও সিঙ্ক
+          </SubNavBtn>
+        )}
+        {canEdit && (
+          <SubNavBtn active={subView === "quiz_importer"} onClick={() => setSubView("quiz_importer")} icon={FileQuestion}>
+            অধ্যায়ভিত্তিক কুইজ ও প্রশ্ন ইমপোর্ট
+          </SubNavBtn>
+        )}
+      </div>
+
       <ErrorBox message={err} />
 
-      {isAdmin && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <PublishBookForm notify={notify} onPublished={load} />
-          <TemplateImporter books={books} notify={notify} onImported={load} />
-        </div>
+      {/* =====================================================================
+          SUB-VIEW 1: NEW BOOK + MULTI-CHAPTER PUBLISHER
+      ===================================================================== */}
+      {subView === "new_book" && isAdmin && (
+        <MultiChapterBookPublisher
+          notify={notify}
+          onPublished={(newBookId) => {
+            load().then(() => {
+              if (newBookId) setSelectedBookId(newBookId);
+              setSubView("catalog");
+            });
+          }}
+        />
       )}
 
-      {canEdit && books.length > 0 && (
-        <ReadAlongChapterStudio books={books} chaptersByBook={chapters} notify={notify} onSaved={load} />
+      {/* =====================================================================
+          SUB-VIEW 2: UNIFIED CHAPTER 1..N UPLOADER & READ-ALONG STUDIO
+      ===================================================================== */}
+      {subView === "chapter_editor" && canEdit && (
+        books.length === 0 ? (
+          <Card className="text-center py-8 space-y-3">
+            <p className="text-sm text-slate-600">অধ্যায় যোগ করার আগে প্রথমে অন্তত একটি বই তৈরি করুন।</p>
+            {isAdmin && (
+              <Btn onClick={() => setSubView("new_book")}>+ প্রথম বইটি তৈরি করুন</Btn>
+            )}
+          </Card>
+        ) : (
+          <MultiChapterStudio
+            books={books}
+            chaptersByBook={chapters}
+            selectedBookId={selectedBookId}
+            selectedChapterNo={selectedChapterNo}
+            onSelectBook={(id) => {
+              setSelectedBookId(id);
+              setSelectedChapterNo(1);
+            }}
+            onSelectChapterNo={setSelectedChapterNo}
+            notify={notify}
+            onSaved={load}
+          />
+        )
       )}
 
-      {loading && books.length === 0 && <Loading />}
-      {!loading && books.length === 0 && <Empty>কোনো বই নেই। উপরের ফর্ম থেকে সরাসরি টেক্সট বা PDF যুক্ত করুন।</Empty>}
+      {/* =====================================================================
+          SUB-VIEW 3: CHAPTER QUIZ & TEMPLATE IMPORTER
+      ===================================================================== */}
+      {subView === "quiz_importer" && canEdit && (
+        books.length === 0 ? (
+          <Card className="text-center py-8 space-y-3">
+            <p className="text-sm text-slate-600">প্রশ্নপত্র ইমপোর্ট করার আগে প্রথমে একটি বই প্রকাশ করুন।</p>
+            {isAdmin && <Btn onClick={() => setSubView("new_book")}>+ নতুন বই তৈরি করুন</Btn>}
+          </Card>
+        ) : (
+          <TemplateImporter
+            books={books}
+            chaptersByBook={chapters}
+            initialBookId={selectedBookId}
+            initialChapterNo={selectedChapterNo}
+            notify={notify}
+            onImported={load}
+          />
+        )
+      )}
 
-      <div className="space-y-3">
-        {books.map((b) => (
-          <Card key={b.id} className="space-y-3">
-            <div className="flex flex-wrap justify-between items-start gap-2">
-              <div>
-                <h3 className="font-bold text-base">{b.title}</h3>
-                <p className="text-xs text-slate-600">
-                  {b.author} • {b.category} • মোট {b.total_chapters} অধ্যায় • হার্ডকপি ৳{Number(b.physical_price_bdt).toFixed(0)} • ন্যূনতম সদস্য {b.min_members_default}
-                </p>
-                {b.source_attribution && <p className="text-[11px] text-slate-500 mt-0.5">সূত্র/অনুমতি: {b.source_attribution}</p>}
-              </div>
-              <div className="flex items-center gap-2">
-                {b.is_first_chapter_free && <Pill tone="green">১ম অধ্যায় ফ্রি</Pill>}
-                {b.pdf_url && (
-                  <a href={b.pdf_url} target="_blank" rel="noreferrer" className="text-xs underline text-[#0F5132] font-semibold">
-                    📄 PDF খুলুন
-                  </a>
-                )}
-              </div>
-            </div>
-            <div className="space-y-1.5">
-              {(chapters[b.id] ?? []).map((ch) => {
-                const mode = ch.content_mode ?? "pdf";
-                const wordCount = (ch.full_text_content ?? "").trim().split(/\s+/).filter(Boolean).length;
-                const cueCount = Array.isArray(ch.word_timestamps) ? ch.word_timestamps.length : 0;
-                return (
-                  <div key={ch.id} className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 flex flex-wrap justify-between items-center text-xs gap-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span>
-                        <strong>অধ্যায় {ch.chapter_no}:</strong> {ch.title} ({ch.total_pages} পৃষ্ঠা)
-                      </span>
-                      {mode === "text" && <Pill tone="green">📝 Read-Along টেক্সট ({wordCount} শব্দ)</Pill>}
-                      {mode === "hybrid" && <Pill tone="blue">📚 হাইব্রিড ({wordCount} শব্দ + PDF)</Pill>}
-                      {cueCount > 0 && <Pill tone="amber">⏱️ {cueCount} শব্দের টাইমস্ট্যাম্প</Pill>}
+      {/* =====================================================================
+          SUB-VIEW 4: CATALOG OF ALL BOOKS & CHAPTERS WITH +ADD / EDIT / DELETE
+      ===================================================================== */}
+      {subView === "catalog" && (
+        <>
+          {loading && books.length === 0 && <Loading />}
+          {!loading && books.length === 0 && (
+            <Card className="text-center py-10 space-y-3">
+              <p className="text-sm font-semibold text-slate-700">লাইব্রেরিতে এখনো কোনো বই যোগ করা হয়নি।</p>
+              <p className="text-xs text-slate-500">
+                একসাথে ১ম, ২য়, ৩য়... যেকোনো সংখ্যক অধ্যায়সহ নতুন বই যোগ করতে নিচের বাটনে ক্লিক করুন:
+              </p>
+              {isAdmin && (
+                <Btn onClick={() => setSubView("new_book")} className="px-5 py-2.5 text-sm">
+                  + প্রথম বই ও অধ্যায়সমূহ আপলোড করুন
+                </Btn>
+              )}
+            </Card>
+          )}
+
+          <div className="space-y-4">
+            {books.map((b) => {
+              const bookChs = chapters[b.id] ?? [];
+              const nextChapterNo = bookChs.reduce((mx, c) => Math.max(mx, c.chapter_no), 0) + 1;
+
+              return (
+                <Card key={b.id} className="space-y-3">
+                  <div className="flex flex-wrap justify-between items-start gap-3">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="font-bold text-base text-slate-900">{b.title}</h3>
+                        {b.is_first_chapter_free && <Pill tone="green">১ম অধ্যায় ফ্রি</Pill>}
+                        <Pill tone="blue">মোট {bookChs.length || b.total_chapters} টি অধ্যায়</Pill>
+                      </div>
+                      <p className="text-xs text-slate-600 mt-0.5">
+                        লেখক: {b.author} • ক্যাটাগরি: {b.category} • হার্ডকপি: ৳{Number(b.physical_price_bdt).toFixed(0)} • ন্যূনতম সদস্য: {b.min_members_default}
+                      </p>
+                      {b.source_attribution && (
+                        <p className="text-[11px] text-slate-500 mt-0.5">সূত্র/অনুমতি: {b.source_attribution}</p>
+                      )}
                     </div>
-                    <span>
-                      {ch.type.toUpperCase()} • মোট {ch.total_marks} (পাস {ch.pass_marks})
-                      {ch.audio_summary_url && (
-                        <a href={ch.audio_summary_url} target="_blank" rel="noreferrer" className="ml-2 underline text-amber-800 font-semibold">
-                          🎧 অডিও
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      {b.pdf_url && (
+                        <a
+                          href={b.pdf_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="px-2.5 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-50 text-xs font-semibold text-[#0F5132]"
+                        >
+                          📄 মূল বই PDF
                         </a>
                       )}
-                    </span>
+                      {canEdit && (
+                        <Btn onClick={() => openChapterEditorFor(b.id, nextChapterNo)}>
+                          <Plus className="w-3.5 h-3.5" /> অধ্যায় {nextChapterNo} যোগ করুন
+                        </Btn>
+                      )}
+                      {isAdmin && (
+                        <>
+                          <Btn variant="ghost" onClick={() => setEditingBook(b)}>
+                            <Edit3 className="w-3.5 h-3.5" /> বই এডিট
+                          </Btn>
+                          <Btn variant="danger" onClick={() => handleDeleteBook(b)}>
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </Btn>
+                        </>
+                      )}
+                    </div>
                   </div>
-                );
-              })}
-            </div>
-          </Card>
-        ))}
-      </div>
+
+                  {/* Chapter List inside Book Card */}
+                  <div className="space-y-1.5 pt-1">
+                    {bookChs.map((ch) => {
+                      const mode = ch.content_mode ?? "pdf";
+                      const wordCount = (ch.full_text_content ?? "").trim().split(/\s+/).filter(Boolean).length;
+                      const cueCount = Array.isArray(ch.word_timestamps) ? ch.word_timestamps.length : 0;
+                      const hasChPdf = Boolean(ch.chapter_pdf_url?.trim());
+
+                      return (
+                        <div
+                          key={ch.id}
+                          className="bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 flex flex-wrap justify-between items-center text-xs gap-2"
+                        >
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-semibold text-slate-900">
+                              অধ্যায় {ch.chapter_no}: {ch.title}
+                            </span>
+                            <span className="text-slate-500">({ch.total_pages} পৃষ্ঠা • {ch.total_marks} নম্বর)</span>
+                            {mode === "text" && <Pill tone="green">📝 টেক্সট ({wordCount} শব্দ)</Pill>}
+                            {mode === "hybrid" && <Pill tone="blue">📚 হাইব্রিড ({wordCount} শব্দ + PDF)</Pill>}
+                            {mode === "pdf" && <Pill tone="slate">📄 PDF মোড</Pill>}
+                            {hasChPdf && (
+                              <a href={ch.chapter_pdf_url!} target="_blank" rel="noreferrer" className="underline text-sky-800 font-semibold">
+                                অধ্যায় PDF ↗
+                              </a>
+                            )}
+                            {ch.audio_summary_url && (
+                              <a href={ch.audio_summary_url} target="_blank" rel="noreferrer" className="underline text-amber-800 font-semibold">
+                                🎧 MP3 ↗
+                              </a>
+                            )}
+                            {cueCount > 0 && <Pill tone="amber">⏱️ {cueCount} শব্দ সিঙ্কড</Pill>}
+                          </div>
+
+                          {canEdit && (
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => openChapterEditorFor(b.id, ch.chapter_no)}
+                                className="px-2.5 py-1 rounded-lg bg-white border border-slate-300 hover:bg-emerald-50 text-[#0F5132] font-semibold"
+                              >
+                                ✏️ কনটেন্ট / অডিও এডিট
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openQuizImporterFor(b.id, ch.chapter_no)}
+                                className="px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 hover:bg-amber-100 text-amber-950 font-semibold"
+                              >
+                                📝 কুইজ যোগ
+                              </button>
+                              {isAdmin && bookChs.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteChapter(b.id, ch.chapter_no)}
+                                  title="অধ্যায় মুছুন"
+                                  className="p-1.5 rounded-lg border border-red-200 hover:bg-red-50 text-red-600"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </Card>
+              );
+            })}
+          </div>
+        </>
+      )}
+
+      {/* Edit Book Metadata Modal */}
+      {editingBook && (
+        <EditBookModal
+          book={editingBook}
+          notify={notify}
+          onClose={() => setEditingBook(null)}
+          onSaved={() => {
+            setEditingBook(null);
+            load();
+          }}
+        />
+      )}
     </div>
   );
 }
 
-function PublishBookForm({ notify, onPublished }: { notify: TabProps["notify"]; onPublished: () => void }) {
-  const [contentMode, setContentMode] = useState<ChapterContentMode>("text");
+function SubNavBtn({
+  active,
+  onClick,
+  icon: Icon,
+  children,
+}: {
+  active: boolean;
+  onClick: () => void;
+  icon: React.ElementType;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold transition ${
+        active ? "bg-[#0F5132] text-white shadow-sm" : "text-slate-700 hover:bg-slate-100"
+      }`}
+    >
+      <Icon className="w-3.5 h-3.5" />
+      {children}
+    </button>
+  );
+}
+
+/* ============================================================================
+   1. MULTI-CHAPTER NEW BOOK PUBLISHER (Add Ch 1, 2, 3... all at once or later!)
+============================================================================ */
+interface DraftChapterInput {
+  chapterNo: number;
+  title: string;
+  type: "standard" | "long";
+  contentMode: ChapterContentMode;
+  text: string;
+  pages: number;
+  chapterPdfFile: File | null;
+  audioFile: File | null;
+  writingPrompt: string;
+}
+
+function createDraftChapter(no: number): DraftChapterInput {
+  return {
+    chapterNo: no,
+    title: no === 1 ? "অধ্যায় ১: সূচনা ও মূল ধারণা" : `অধ্যায় ${no}`,
+    type: "standard",
+    contentMode: "text",
+    text: "",
+    pages: 12,
+    chapterPdfFile: null,
+    audioFile: null,
+    writingPrompt: "এই অধ্যায়ের আলোকে ৫০০–৭০০ শব্দে আপনার বিশ্লেষণমূলক গবেষণা অনুচ্ছেদ লিখুন।",
+  };
+}
+
+function MultiChapterBookPublisher({
+  notify,
+  onPublished,
+}: {
+  notify: TabProps["notify"];
+  onPublished: (newBookId?: string) => void;
+}) {
   const [title, setTitle] = useState("");
-  const [chapterTitle, setChapterTitle] = useState("অধ্যায় ১: সূচনা ও মূল ধারণা");
   const [author, setAuthor] = useState("");
   const [category, setCategory] = useState("Research & Pedagogy");
   const [price, setPrice] = useState(0);
-  const [pages, setPages] = useState(12);
+  const [firstChapterFree, setFirstChapterFree] = useState(true);
+  const [minMembers, setMinMembers] = useState(10);
   const [attribution, setAttribution] = useState("");
   const [permitted, setPermitted] = useState(true);
-  const [chapterText, setChapterText] = useState("");
-  const [pdfFile, setPdfFile] = useState<File | null>(null);
-  const [audioFile, setAudioFile] = useState<File | null>(null);
+  const [masterPdfFile, setMasterPdfFile] = useState<File | null>(null);
+  const [draftChapters, setDraftChapters] = useState<DraftChapterInput[]>([createDraftChapter(1)]);
   const [busy, setBusy] = useState(false);
+  const [progressMsg, setProgressMsg] = useState<string | null>(null);
 
-  const wordCount = useMemo(() => chapterText.trim().split(/\s+/).filter(Boolean).length, [chapterText]);
-
-  const onTextFileSelect = async (f: File | null) => {
-    if (!f) return;
-    setChapterText(await f.text());
+  const updateDraft = (idx: number, patch: Partial<DraftChapterInput>) => {
+    setDraftChapters((prev) => prev.map((c, i) => (i === idx ? { ...c, ...patch } : c)));
   };
 
-  const publish = async (e: React.FormEvent) => {
+  const addAnotherChapter = () => {
+    setDraftChapters((prev) => [...prev, createDraftChapter(prev.length + 1)]);
+  };
+
+  const removeDraftChapter = (idx: number) => {
+    if (draftChapters.length <= 1) return;
+    setDraftChapters((prev) =>
+      prev.filter((_, i) => i !== idx).map((c, newIdx) => ({ ...c, chapterNo: newIdx + 1 }))
+    );
+  };
+
+  const publishAll = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim()) return;
     if (!permitted) {
       notify("কপিরাইট/ওপেন-অ্যাক্সেস অনুমতি নিশ্চিত করুন।", "err");
       return;
     }
-    if ((contentMode === "text" || contentMode === "hybrid") && wordCount < 5) {
-      notify("১ম অধ্যায়ের টেক্সট লিখুন বা .txt/.md ফাইল দিন (অথবা 'শুধু PDF' মোড বেছে নিন)।", "err");
+
+    const ch1 = draftChapters[0];
+    const ch1Words = ch1.text.trim().split(/\s+/).filter(Boolean).length;
+    if ((ch1.contentMode === "text" || ch1.contentMode === "hybrid") && ch1Words < 5) {
+      notify("অধ্যায় ১-এর টেক্সট দিন (অথবা অধ্যায় ১-এ 'শুধু PDF' মোড সিলেক্ট করে PDF ফাইল দিন)।", "err");
       return;
     }
-    if ((contentMode === "pdf" || contentMode === "hybrid") && !pdfFile) {
-      notify("PDF ফাইল নির্বাচন করুন (অথবা 'সরাসরি টেক্সট' মোড বেছে নিন)।", "err");
+    if (ch1.contentMode === "pdf" && !masterPdfFile && !ch1.chapterPdfFile) {
+      notify("সম্পূর্ণ বইয়ের PDF অথবা অধ্যায় ১-এর PDF ফাইল নির্বাচন করুন।", "err");
       return;
     }
 
     setBusy(true);
     try {
       const sb = server();
-      const ts = Date.now();
-      let pdfUrl = "";
-      let audioUrl = "";
-      let audioDurationMs = Math.max(wordCount * 420, 30_000);
-
-      if (pdfFile) {
-        const path = `pdfs/${ts}_${pdfFile.name.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
-        const up = await sb.storage.from("sparc-books").upload(path, pdfFile, { upsert: true });
-        if (up.error) throw up.error;
-        pdfUrl = sb.storage.from("sparc-books").getPublicUrl(path).data.publicUrl;
-      }
-      if (audioFile) {
-        audioDurationMs = await readAudioDurationMs(audioFile);
-        const path = `summaries/${ts}_${audioFile.name.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
-        const up = await sb.storage.from("sparc-audio").upload(path, audioFile, { upsert: true });
-        if (up.error) throw up.error;
-        audioUrl = sb.storage.from("sparc-audio").getPublicUrl(path).data.publicUrl;
+      let masterPdfUrl = "";
+      if (masterPdfFile) {
+        setProgressMsg("মূল বইয়ের PDF আপলোড হচ্ছে…");
+        masterPdfUrl = await uploadStorageFile("sparc-books", "pdfs", masterPdfFile);
       }
 
-      const autoCues =
-        chapterText.trim().length > 0
-          ? buildWordTimestampsFromParagraphAnchors(chapterText, {}, audioDurationMs)
-          : [];
+      // Upload Ch 1 files
+      let ch1PdfUrl = "";
+      if (ch1.chapterPdfFile) {
+        setProgressMsg("অধ্যায় ১-এর PDF আপলোড হচ্ছে…");
+        ch1PdfUrl = await uploadStorageFile("sparc-books", "chapter_pdfs", ch1.chapterPdfFile);
+      }
+      let ch1AudioUrl = "";
+      let ch1DurMs = Math.max(ch1Words * 420, 30_000);
+      if (ch1.audioFile) {
+        setProgressMsg("অধ্যায় ১-এর অডিও আপলোড হচ্ছে…");
+        ch1DurMs = await readAudioDurationMs(ch1.audioFile);
+        ch1AudioUrl = await uploadStorageFile("sparc-audio", "summaries", ch1.audioFile);
+      }
+      const ch1Cues =
+        ch1.text.trim().length > 0 ? buildWordTimestampsFromParagraphAnchors(ch1.text, {}, ch1DurMs) : [];
 
-      const { error } = await sb.rpc("publish_book_with_text_or_pdf_rpc", {
+      setProgressMsg("বই ও অধ্যায় ১ সার্ভারে তৈরি হচ্ছে…");
+      const { data: pubRes, error: pubErr } = await sb.rpc("publish_book_with_text_or_pdf_rpc", {
         p_title: title.trim(),
         p_author: author.trim() || "SPARC Academic Press",
         p_category: category.trim() || "Research & Pedagogy",
         p_price_bdt: price,
-        p_chapter_title: chapterTitle.trim() || "অধ্যায় ১: সূচনা ও মূল ধারণা",
-        p_total_pages: wordCount > 0 ? Math.max(Math.ceil(wordCount / 250), 1) : pages,
-        p_content_mode: contentMode,
-        p_full_text_content: chapterText.trim(),
-        p_word_timestamps: autoCues,
-        p_pdf_url: pdfUrl,
-        p_audio_url: audioUrl || null,
-        p_audio_duration_seconds: Math.max(Math.round(audioDurationMs / 1000), 10),
+        p_chapter_title: ch1.title.trim() || "অধ্যায় ১",
+        p_total_pages: ch1Words > 0 ? Math.max(Math.ceil(ch1Words / 250), 1) : ch1.pages,
+        p_content_mode: ch1.contentMode,
+        p_full_text_content: ch1.text.trim(),
+        p_word_timestamps: ch1Cues,
+        p_pdf_url: masterPdfUrl || ch1PdfUrl,
+        p_audio_url: ch1AudioUrl || null,
+        p_audio_duration_seconds: Math.max(Math.round(ch1DurMs / 1000), 10),
         p_source_attribution: attribution.trim(),
         p_permission_declared: permitted,
       });
-      if (error) throw error;
+      if (pubErr) throw pubErr;
 
-      setTitle("");
-      setAuthor("");
-      setAttribution("");
-      setChapterText("");
-      setPdfFile(null);
-      setAudioFile(null);
-      notify(
-        autoCues.length > 0
-          ? `✓ বই প্রকাশিত হয়েছে (${autoCues.length}টি শব্দের অটো টাইমস্ট্যাম্পসহ)!`
-          : "✓ নতুন বই সফলভাবে সার্ভারে প্রকাশিত হয়েছে!"
-      );
-      onPublished();
+      const bookId = (pubRes as { book_id?: string })?.book_id;
+      if (!bookId) throw new Error("বইয়ের আইডি পাওয়া যায়নি।");
+
+      // Update book metadata (firstChapterFree, minMembers) + Ch 1 extra fields if needed
+      await sb.rpc("update_book_metadata_admin_rpc", {
+        p_book_id: bookId,
+        p_title: title.trim(),
+        p_author: author.trim() || "SPARC Academic Press",
+        p_category: category.trim() || "Research & Pedagogy",
+        p_price_bdt: price,
+        p_is_first_chapter_free: firstChapterFree,
+        p_min_members: minMembers,
+        p_pdf_url: masterPdfUrl || ch1PdfUrl || null,
+        p_source_attribution: attribution.trim(),
+      });
+
+      if (ch1PdfUrl || ch1.type === "long" || ch1.writingPrompt.trim()) {
+        await sb.rpc("upsert_full_chapter_admin_rpc", {
+          p_book_id: bookId,
+          p_chapter_no: 1,
+          p_title: ch1.title.trim() || "অধ্যায় ১",
+          p_type: ch1.type,
+          p_content_mode: ch1.contentMode,
+          p_full_text_content: ch1.text.trim(),
+          p_chapter_pdf_url: ch1PdfUrl,
+          p_total_pages: ch1Words > 0 ? Math.max(Math.ceil(ch1Words / 250), 1) : ch1.pages,
+          p_audio_url: ch1AudioUrl || null,
+          p_audio_duration_seconds: Math.max(Math.round(ch1DurMs / 1000), 10),
+          p_word_timestamps: ch1Cues,
+          p_writing_prompt: ch1.writingPrompt.trim(),
+        });
+      }
+
+      // Publish Chapters 2 .. N sequentially!
+      for (let i = 1; i < draftChapters.length; i++) {
+        const ch = draftChapters[i];
+        setProgressMsg(`অধ্যায় ${ch.chapterNo} আপলোড হচ্ছে (${i + 1}/${draftChapters.length})…`);
+        const wCount = ch.text.trim().split(/\s+/).filter(Boolean).length;
+        let cPdfUrl = "";
+        if (ch.chapterPdfFile) {
+          cPdfUrl = await uploadStorageFile("sparc-books", "chapter_pdfs", ch.chapterPdfFile);
+        }
+        let cAudioUrl = "";
+        let cDurMs = Math.max(wCount * 420, 30_000);
+        if (ch.audioFile) {
+          cDurMs = await readAudioDurationMs(ch.audioFile);
+          cAudioUrl = await uploadStorageFile("sparc-audio", "summaries", ch.audioFile);
+        }
+        const cCues =
+          ch.text.trim().length > 0 ? buildWordTimestampsFromParagraphAnchors(ch.text, {}, cDurMs) : [];
+
+        const { error: chErr } = await sb.rpc("upsert_full_chapter_admin_rpc", {
+          p_book_id: bookId,
+          p_chapter_no: ch.chapterNo,
+          p_title: ch.title.trim() || `অধ্যায় ${ch.chapterNo}`,
+          p_type: ch.type,
+          p_content_mode: ch.contentMode,
+          p_full_text_content: ch.text.trim(),
+          p_chapter_pdf_url: cPdfUrl,
+          p_total_pages: wCount > 0 ? Math.max(Math.ceil(wCount / 250), 1) : ch.pages,
+          p_audio_url: cAudioUrl || null,
+          p_audio_duration_seconds: Math.max(Math.round(cDurMs / 1000), 10),
+          p_word_timestamps: cCues,
+          p_writing_prompt: ch.writingPrompt.trim(),
+        });
+        if (chErr) throw chErr;
+      }
+
+      notify(`✓ "${title.trim()}" বইটি মোট ${draftChapters.length} টি অধ্যায়সহ সফলভাবে প্রকাশিত হয়েছে!`);
+      onPublished(bookId);
     } catch (er) {
       notify(friendlyError(er), "err");
     } finally {
       setBusy(false);
+      setProgressMsg(null);
     }
   };
 
   return (
     <Card>
-      <form onSubmit={publish} className="space-y-3">
-        <h3 className="text-sm font-bold">☁️ নতুন বই প্রকাশ (সরাসরি টেক্সট / PDF / হাইব্রিড)</h3>
-
-        <div className="grid grid-cols-3 gap-1 bg-slate-100 p-1 rounded-xl text-xs font-semibold">
-          {(
-            [
-              ["text", "📝 সরাসরি টেক্সট"],
-              ["pdf", "📄 শুধু PDF"],
-              ["hybrid", "📚 টেক্সট + PDF"],
-            ] as [ChapterContentMode, string][]
-          ).map(([m, label]) => (
-            <button
-              key={m}
-              type="button"
-              onClick={() => setContentMode(m)}
-              className={`py-1.5 rounded-lg transition ${
-                contentMode === m ? "bg-white text-[#0F5132] shadow-sm font-bold" : "text-slate-600"
-              }`}
-            >
-              {label}
-            </button>
-          ))}
+      <form onSubmit={publishAll} className="space-y-4">
+        <div>
+          <h3 className="text-base font-bold text-[#0F5132]">
+            ☁️ নতুন বই ও বহু-অধ্যায় প্রকাশ ফর্ম (অধ্যায় ১, ২, ৩... একসাথে বা ধাপে ধাপে)
+          </h3>
+          <p className="text-xs text-slate-600">
+            নিচে বইয়ের মূল তথ্য দিন এবং <strong>“+ আরেকটি অধ্যায় যোগ করুন”</strong> বাটনে ক্লিক করে যত খুশি অধ্যায় একসাথেই যুক্ত করুন (চাইলে পরেও যোগ করতে পারবেন)।
+          </p>
         </div>
 
-        <input value={title} onChange={(e) => setTitle(e.target.value)} required placeholder="বই / প্রবন্ধের শিরোনাম *" className={inputCls} />
-        <div className="grid grid-cols-2 gap-2">
-          <input value={author} onChange={(e) => setAuthor(e.target.value)} placeholder="লেখকের নাম" className={inputCls} />
-          <input value={category} onChange={(e) => setCategory(e.target.value)} placeholder="ক্যাটাগরি" className={inputCls} />
-        </div>
-        <div className="grid grid-cols-2 gap-2">
-          <div>
-            <label className="text-[11px] font-semibold">হার্ডকপি মূল্য (৳, ফ্রি হলে ০)</label>
-            <input type="number" min={0} value={price} onChange={(e) => setPrice(Number(e.target.value) || 0)} className={inputCls} />
-          </div>
-          <div>
-            <label className="text-[11px] font-semibold">১ম অধ্যায়ের শিরোনাম</label>
-            <input value={chapterTitle} onChange={(e) => setChapterTitle(e.target.value)} className={inputCls} />
-          </div>
-        </div>
-
-        {(contentMode === "text" || contentMode === "hybrid") && (
-          <div className="space-y-1.5 bg-emerald-50/50 border border-emerald-200 rounded-xl p-2.5">
-            <div className="flex flex-wrap justify-between items-center text-xs">
-              <span className="font-semibold text-[#0F5132]">
-                📝 ১ম অধ্যায়ের পাঠ্য ({wordCount} শব্দ • ~{Math.max(1, Math.ceil(wordCount / 130))} মিনিট পাঠ)
-              </span>
-              <label className="underline cursor-pointer text-[#0F5132] font-semibold">
-                📂 .txt / .md ফাইল নিন
-                <input type="file" accept=".txt,.md,text/plain" onChange={(e) => onTextFileSelect(e.target.files?.[0] ?? null)} className="hidden" />
+        {/* Book-Level Info */}
+        <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
+          <div className="text-xs font-bold text-slate-800 uppercase">১. বইয়ের মূল তথ্য</div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div className="md:col-span-2">
+              <label className="text-xs font-semibold">বই / প্রবন্ধের শিরোনাম *</label>
+              <input value={title} onChange={(e) => setTitle(e.target.value)} required placeholder="যেমন: Doctoral Proposal Writing" className={inputCls} />
+            </div>
+            <div>
+              <label className="text-xs font-semibold">লেখকের নাম</label>
+              <input value={author} onChange={(e) => setAuthor(e.target.value)} placeholder="যেমন: Peter Samuels" className={inputCls} />
+            </div>
+            <div>
+              <label className="text-xs font-semibold">ক্যাটাগরি</label>
+              <input value={category} onChange={(e) => setCategory(e.target.value)} className={inputCls} />
+            </div>
+            <div>
+              <label className="text-xs font-semibold">প্রিন্টেড হার্ডকপি মূল্য (৳, ফ্রি হলে ০)</label>
+              <input type="number" min={0} value={price} onChange={(e) => setPrice(Number(e.target.value) || 0)} className={inputCls} />
+            </div>
+            <div>
+              <label className="text-xs font-semibold">সার্কেলের ন্যূনতম সদস্যসংখ্যা</label>
+              <input type="number" min={2} value={minMembers} onChange={(e) => setMinMembers(Math.max(2, Number(e.target.value) || 10))} className={inputCls} />
+            </div>
+            <div className="md:col-span-2">
+              <label className="block border border-dashed border-emerald-700 bg-white rounded-lg p-2.5 text-xs cursor-pointer">
+                <span className="font-semibold text-[#0F5132]">📄 সম্পূর্ণ বইয়ের একক PDF ফাইল (ঐচ্ছিক — যদি পুরো বই একটি PDF-এ থাকে):</span>
+                <input type="file" accept="application/pdf" onChange={(e) => setMasterPdfFile(e.target.files?.[0] ?? null)} className="mt-1 block w-full text-xs" />
               </label>
             </div>
-            <textarea
-              rows={5}
-              value={chapterText}
-              onChange={(e) => setChapterText(e.target.value)}
-              placeholder="এখানে অধ্যায়ের মূল বাংলা বা ইংরেজি টেক্সট পেস্ট করুন। অনুচ্ছেদগুলো ফাঁকা লাইন দিয়ে আলাদা রাখুন..."
-              className={`${inputCls} text-xs leading-relaxed`}
-            />
+            <div className="md:col-span-2">
+              <input value={attribution} onChange={(e) => setAttribution(e.target.value)} placeholder="সূত্র / লাইসেন্স / লেখকের অনুমতি নোট (ঐচ্ছিক)" className={inputCls} />
+            </div>
           </div>
-        )}
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs">
-          {(contentMode === "pdf" || contentMode === "hybrid") && (
-            <label className="border border-dashed border-emerald-700 bg-emerald-50/40 rounded-lg p-2 cursor-pointer">
-              📄 PDF ফাইল {contentMode === "pdf" ? "*" : ""}
-              <input type="file" accept="application/pdf" onChange={(e) => setPdfFile(e.target.files?.[0] ?? null)} className="mt-1 block w-full text-[11px]" />
+          <div className="flex flex-wrap gap-6 text-xs pt-1">
+            <label className="flex items-center gap-2 font-semibold cursor-pointer">
+              <input type="checkbox" checked={firstChapterFree} onChange={(e) => setFirstChapterFree(e.target.checked)} />
+              ১ম অধ্যায় সবাইকে ফ্রি পড়তে দিন
             </label>
-          )}
-          <label className={`border border-dashed border-amber-700 bg-amber-50/40 rounded-lg p-2 cursor-pointer ${contentMode === "text" ? "md:col-span-2" : ""}`}>
-            🎧 অডিও ফাইল (MP3/WAV — শব্দে-শব্দে টাইমস্ট্যাম্প সিঙ্কের জন্য, ঐচ্ছিক)
-            <input type="file" accept="audio/*" onChange={(e) => setAudioFile(e.target.files?.[0] ?? null)} className="mt-1 block w-full text-[11px]" />
-          </label>
+            <label className="flex items-center gap-2 font-semibold cursor-pointer">
+              <input type="checkbox" checked={permitted} onChange={(e) => setPermitted(e.target.checked)} />
+              কপিরাইট / ওপেন-অ্যাক্সেস অনুমতি নিশ্চিত করা হয়েছে *
+            </label>
+          </div>
         </div>
 
-        {contentMode === "pdf" && (
-          <div>
-            <label className="text-[11px] font-semibold">১ম অধ্যায়ের পৃষ্ঠা সংখ্যা</label>
-            <input type="number" min={1} value={pages} onChange={(e) => setPages(Number(e.target.value) || 1)} className={inputCls} />
+        {/* Dynamic Multi-Chapter List */}
+        <div className="space-y-3">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold text-slate-800 uppercase">
+              ২. অধ্যায়সমূহ ({draftChapters.length} টি অধ্যায় প্রস্তুত)
+            </span>
+            <Btn variant="amber" onClick={addAnotherChapter}>
+              <Plus className="w-3.5 h-3.5" /> আরেকটি অধ্যায় যোগ করুন (অধ্যায় {draftChapters.length + 1})
+            </Btn>
+          </div>
+
+          {draftChapters.map((ch, idx) => {
+            const wCount = ch.text.trim().split(/\s+/).filter(Boolean).length;
+            return (
+              <div key={idx} className="border-2 border-emerald-800/20 bg-emerald-50/30 rounded-xl p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="px-2.5 py-1 rounded-lg bg-[#0F5132] text-white text-xs font-bold">
+                      অধ্যায় {ch.chapterNo}
+                    </span>
+                    <select
+                      value={ch.contentMode}
+                      onChange={(e) => updateDraft(idx, { contentMode: e.target.value as ChapterContentMode })}
+                      className="border border-slate-300 rounded-lg px-2.5 py-1 text-xs bg-white font-semibold"
+                    >
+                      <option value="text">📝 সরাসরি টেক্সট</option>
+                      <option value="pdf">📄 শুধু PDF</option>
+                      <option value="hybrid">📚 টেক্সট + PDF</option>
+                    </select>
+                    <select
+                      value={ch.type}
+                      onChange={(e) => updateDraft(idx, { type: e.target.value as "standard" | "long" })}
+                      className="border border-slate-300 rounded-lg px-2.5 py-1 text-xs bg-white"
+                    >
+                      <option value="standard">Standard (৫২ নম্বর)</option>
+                      <option value="long">Long (৬১ নম্বর)</option>
+                    </select>
+                  </div>
+
+                  {draftChapters.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => removeDraftChapter(idx)}
+                      className="text-xs text-red-600 hover:underline font-semibold inline-flex items-center gap-1"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" /> সরান
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                  <div className="md:col-span-2">
+                    <input
+                      value={ch.title}
+                      onChange={(e) => updateDraft(idx, { title: e.target.value })}
+                      placeholder={`অধ্যায় ${ch.chapterNo}-এর শিরোনাম`}
+                      className={inputCls}
+                    />
+                  </div>
+                  <div>
+                    <input
+                      type="number"
+                      min={1}
+                      value={ch.pages}
+                      onChange={(e) => updateDraft(idx, { pages: Math.max(1, Number(e.target.value) || 1) })}
+                      placeholder="পৃষ্ঠা সংখ্যা"
+                      className={inputCls}
+                    />
+                  </div>
+                </div>
+
+                {(ch.contentMode === "text" || ch.contentMode === "hybrid") && (
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-xs">
+                      <span className="font-semibold text-[#0F5132]">পাঠ্য ({wCount} শব্দ)</span>
+                      <label className="underline cursor-pointer text-[#0F5132] font-semibold">
+                        📂 .txt / .md ফাইল নিন
+                        <input
+                          type="file"
+                          accept=".txt,.md,text/plain"
+                          onChange={async (e) => {
+                            const f = e.target.files?.[0];
+                            if (f) updateDraft(idx, { text: await f.text() });
+                          }}
+                          className="hidden"
+                        />
+                      </label>
+                    </div>
+                    <textarea
+                      rows={4}
+                      value={ch.text}
+                      onChange={(e) => updateDraft(idx, { text: e.target.value })}
+                      placeholder={`অধ্যায় ${ch.chapterNo}-এর সম্পূর্ণ টেক্সট পেস্ট করুন...`}
+                      className={`${inputCls} text-xs bg-white`}
+                    />
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs">
+                  {(ch.contentMode === "pdf" || ch.contentMode === "hybrid") && (
+                    <label className="border border-dashed border-sky-700 bg-white rounded-lg p-2 cursor-pointer">
+                      📄 অধ্যায় {ch.chapterNo}-এর আলাদা PDF ফাইল (ঐচ্ছিক, মূল বইয়ের PDF না থাকলে দিন)
+                      <input
+                        type="file"
+                        accept="application/pdf"
+                        onChange={(e) => updateDraft(idx, { chapterPdfFile: e.target.files?.[0] ?? null })}
+                        className="mt-1 block w-full text-[11px]"
+                      />
+                    </label>
+                  )}
+                  <label className="border border-dashed border-amber-700 bg-white rounded-lg p-2 cursor-pointer">
+                    🎧 অধ্যায় {ch.chapterNo}-এর অডিও MP3/WAV (ঐচ্ছিক)
+                    <input
+                      type="file"
+                      accept="audio/*"
+                      onChange={(e) => updateDraft(idx, { audioFile: e.target.files?.[0] ?? null })}
+                      className="mt-1 block w-full text-[11px]"
+                    />
+                  </label>
+                </div>
+              </div>
+            );
+          })}
+
+          <button
+            type="button"
+            onClick={addAnotherChapter}
+            className="w-full py-2.5 rounded-xl border-2 border-dashed border-emerald-700/50 hover:bg-emerald-50 text-[#0F5132] text-xs font-bold transition"
+          >
+            + আরেকটি অধ্যায় যোগ করুন (অধ্যায় {draftChapters.length + 1})
+          </button>
+        </div>
+
+        {progressMsg && (
+          <div className="bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 text-xs font-semibold text-amber-950">
+            ⏳ {progressMsg}
           </div>
         )}
 
-        <input value={attribution} onChange={(e) => setAttribution(e.target.value)} placeholder="সূত্র / লাইসেন্স / লেখকের অনুমতি নোট (ঐচ্ছিক)" className={inputCls} />
-        <label className="flex items-center gap-2 text-xs">
-          <input type="checkbox" checked={permitted} onChange={(e) => setPermitted(e.target.checked)} />
-          কপিরাইট / ওপেন-অ্যাক্সেস অনুমতি নিশ্চিত করা হয়েছে
-        </label>
-        <Btn type="submit" busy={busy} className="w-full py-2 text-sm">
-          ☁️ সার্ভারে বই ও টেক্সট প্রকাশ করুন
+        <Btn type="submit" busy={busy} className="w-full py-2.5 text-sm">
+          ☁️ বই এবং সব ({draftChapters.length} টি) অধ্যায় একসাথে সার্ভারে প্রকাশ করুন
         </Btn>
       </form>
     </Card>
   );
 }
 
-function ReadAlongChapterStudio({
+/* ============================================================================
+   2. UNIFIED CHAPTER 1..N UPLOADER & READ-ALONG STUDIO
+============================================================================ */
+function MultiChapterStudio({
   books,
   chaptersByBook,
+  selectedBookId,
+  selectedChapterNo,
+  onSelectBook,
+  onSelectChapterNo,
   notify,
   onSaved,
 }: {
   books: BookRow[];
   chaptersByBook: Record<string, ChapterRow[]>;
+  selectedBookId: string;
+  selectedChapterNo: number;
+  onSelectBook: (id: string) => void;
+  onSelectChapterNo: (no: number) => void;
   notify: TabProps["notify"];
   onSaved: () => void;
 }) {
-  const [bookId, setBookId] = useState(books[0]?.id ?? "");
-  const [chapterNo, setChapterNo] = useState(1);
+  const bookId = selectedBookId || books[0]?.id || "";
+  const bookChs = useMemo(() => chaptersByBook[bookId] ?? [], [chaptersByBook, bookId]);
+  const nextNewChNo = useMemo(
+    () => bookChs.reduce((mx, c) => Math.max(mx, c.chapter_no), 0) + 1,
+    [bookChs]
+  );
+
   const [chapterTitle, setChapterTitle] = useState("");
+  const [chapterType, setChapterType] = useState<"standard" | "long">("standard");
   const [contentMode, setContentMode] = useState<ChapterContentMode>("text");
+  const [totalPages, setTotalPages] = useState(12);
   const [text, setText] = useState("");
+  const [chapterPdfUrl, setChapterPdfUrl] = useState("");
+  const [chapterPdfFile, setChapterPdfFile] = useState<File | null>(null);
   const [audioUrl, setAudioUrl] = useState("");
   const [audioFile, setAudioFile] = useState<File | null>(null);
   const [localPreviewUrl, setLocalPreviewUrl] = useState<string | null>(null);
@@ -401,36 +905,56 @@ function ReadAlongChapterStudio({
   const [currentMs, setCurrentMs] = useState(0);
   const [anchorsMs, setAnchorsMs] = useState<Record<number, number>>({});
   const [importedCues, setImportedCues] = useState<WordCue[] | null>(null);
+  const [flashNotesText, setFlashNotesText] = useState("");
+  const [writingPrompt, setWritingPrompt] = useState("");
+  const [minWords, setMinWords] = useState(500);
+  const [maxWords, setMaxWords] = useState(700);
   const [busy, setBusy] = useState(false);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
   useEffect(() => {
-    if (!bookId && books[0]) setBookId(books[0].id);
-  }, [books, bookId]);
-
-  // Load existing chapter data when bookId or chapterNo changes
-  useEffect(() => {
-    const existing = (chaptersByBook[bookId] ?? []).find((c) => c.chapter_no === chapterNo);
+    const existing = bookChs.find((c) => c.chapter_no === selectedChapterNo);
     if (existing) {
       setChapterTitle(existing.title);
+      setChapterType(existing.type === "long" ? "long" : "standard");
       setContentMode(existing.content_mode ?? (existing.full_text_content ? "text" : "pdf"));
+      setTotalPages(existing.total_pages || 12);
       setText(existing.full_text_content ?? "");
+      setChapterPdfUrl(existing.chapter_pdf_url ?? "");
+      setChapterPdfFile(null);
       setAudioUrl(existing.audio_summary_url ?? "");
+      setAudioFile(null);
       setDurationMs(Math.max((existing.audio_duration_seconds ?? 180) * 1000, 5000));
-      setImportedCues(Array.isArray(existing.word_timestamps) && existing.word_timestamps.length > 0 ? existing.word_timestamps : null);
+      setImportedCues(
+        Array.isArray(existing.word_timestamps) && existing.word_timestamps.length > 0
+          ? existing.word_timestamps
+          : null
+      );
+      setFlashNotesText(Array.isArray(existing.flash_notes) ? existing.flash_notes.join("\n") : "");
+      setWritingPrompt(existing.writing_task_prompt ?? "");
+      setMinWords(existing.writing_min_words ?? 500);
+      setMaxWords(existing.writing_max_words ?? 700);
       setAnchorsMs({});
     } else {
-      setChapterTitle(`অধ্যায় ${chapterNo}`);
+      setChapterTitle(`অধ্যায় ${selectedChapterNo}`);
+      setChapterType("standard");
       setContentMode("text");
+      setTotalPages(12);
       setText("");
+      setChapterPdfUrl("");
+      setChapterPdfFile(null);
       setAudioUrl("");
+      setAudioFile(null);
       setImportedCues(null);
+      setFlashNotesText("অধ্যায়ের মূল যুক্তি চিহ্নিত করুন\nনিজের গবেষণায় প্রয়োগের পয়েন্ট নোট করুন");
+      setWritingPrompt("এই অধ্যায়ের আলোকে ৫০০–৭০০ শব্দে আপনার বিশ্লেষণমূলক গবেষণা অনুচ্ছেদ লিখুন।");
+      setMinWords(500);
+      setMaxWords(700);
       setAnchorsMs({});
     }
-  }, [bookId, chapterNo, chaptersByBook]);
+  }, [bookId, selectedChapterNo, bookChs]);
 
-  // Poll HTML5 audio currentTime at 60ms while playing for smooth karaoke highlight
   useEffect(() => {
     const timer = window.setInterval(() => {
       const el = audioRef.current;
@@ -442,12 +966,10 @@ function ReadAlongChapterStudio({
   }, []);
 
   const paragraphs = useMemo(() => splitTextIntoParagraphs(text), [text]);
-
   const cues: WordCue[] = useMemo(() => {
     if (importedCues && importedCues.length > 0) return importedCues;
     return buildWordTimestampsFromParagraphAnchors(text, anchorsMs, durationMs);
   }, [importedCues, text, anchorsMs, durationMs]);
-
   const activeWordIdx = useMemo(() => findActiveWordIndex(cues, currentMs), [cues, currentMs]);
 
   const cuesByParagraph = useMemo(() => {
@@ -481,7 +1003,7 @@ function ReadAlongChapterStudio({
       setImportedCues(parsed.cues);
       const lastEnd = parsed.cues[parsed.cues.length - 1]?.e ?? durationMs;
       setDurationMs(Math.max(durationMs, lastEnd));
-      notify(`✓ সাবটাইটেল থেকে ${parsed.cues.length}টি শব্দের নিখুঁত টাইমস্ট্যাম্প লোড হয়েছে!`);
+      notify(`✓ সাবটাইটেল থেকে ${parsed.cues.length}টি শব্দের টাইমস্ট্যাম্প লোড হয়েছে!`);
     } catch (er) {
       notify(friendlyError(er), "err");
     }
@@ -502,37 +1024,50 @@ function ReadAlongChapterStudio({
     }
   };
 
-  const saveChapterSync = async () => {
+  const saveChapter = async () => {
     if (!bookId) return;
-    if (!text.trim() && contentMode !== "pdf") {
-      notify("অধ্যায়ের টেক্সট লিখুন বা .txt/.md ফাইল আপলোড করুন।", "err");
+    if ((contentMode === "text" || contentMode === "hybrid") && !text.trim()) {
+      notify("অধ্যায়ের টেক্সট লিখুন বা .txt/.md ফাইল দিন (অথবা 'শুধু PDF' মোড বেছে নিন)।", "err");
       return;
     }
     setBusy(true);
     try {
-      const sb = server();
-      let finalAudioUrl = audioUrl;
+      let finalChPdf = chapterPdfUrl;
+      if (chapterPdfFile) {
+        finalChPdf = await uploadStorageFile("sparc-books", "chapter_pdfs", chapterPdfFile);
+      }
+      let finalAudio = audioUrl;
       if (audioFile) {
-        const ts = Date.now();
-        const path = `summaries/${ts}_${audioFile.name.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
-        const up = await sb.storage.from("sparc-audio").upload(path, audioFile, { upsert: true });
-        if (up.error) throw up.error;
-        finalAudioUrl = sb.storage.from("sparc-audio").getPublicUrl(path).data.publicUrl;
+        finalAudio = await uploadStorageFile("sparc-audio", "summaries", audioFile);
       }
 
-      const { error } = await sb.rpc("upsert_chapter_text_and_sync_rpc", {
+      const flashArr = flashNotesText
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+      const { error } = await server().rpc("upsert_full_chapter_admin_rpc", {
         p_book_id: bookId,
-        p_chapter_no: chapterNo,
-        p_title: chapterTitle.trim() || `অধ্যায় ${chapterNo}`,
+        p_chapter_no: selectedChapterNo,
+        p_title: chapterTitle.trim() || `অধ্যায় ${selectedChapterNo}`,
+        p_type: chapterType,
         p_content_mode: contentMode,
         p_full_text_content: text.trim(),
-        p_audio_url: finalAudioUrl || null,
+        p_chapter_pdf_url: finalChPdf,
+        p_total_pages: totalPages,
+        p_audio_url: finalAudio || null,
         p_audio_duration_seconds: Math.max(Math.round(durationMs / 1000), 5),
         p_word_timestamps: cues,
+        p_flash_notes: flashArr.length > 0 ? flashArr : null,
+        p_writing_prompt: writingPrompt.trim(),
+        p_min_words: minWords,
+        p_max_words: maxWords,
       });
       if (error) throw error;
+
+      setChapterPdfFile(null);
       setAudioFile(null);
-      notify(`✓ অধ্যায় ${chapterNo}-এর টেক্সট ও ${cues.length}টি শব্দের টাইমস্ট্যাম্প সার্ভারে সংরক্ষিত হয়েছে!`);
+      notify(`✓ অধ্যায় ${selectedChapterNo} সফলভাবে সার্ভারে সংরক্ষিত হয়েছে!`);
       onSaved();
     } catch (er) {
       notify(friendlyError(er), "err");
@@ -542,210 +1077,329 @@ function ReadAlongChapterStudio({
   };
 
   const activeSrc = localPreviewUrl || audioUrl;
+  const isCreatingNew = !bookChs.some((c) => c.chapter_no === selectedChapterNo);
 
   return (
     <Card className="space-y-4 border-2 border-emerald-800/20">
-      <div className="flex flex-wrap justify-between items-center gap-2">
-        <div>
-          <h3 className="text-base font-bold text-[#0F5132]">
-            🎧 Read-Along টেক্সট ও শব্দে-শব্দে টাইমস্ট্যাম্প স্টুডিও (Word-by-Word Sync)
-          </h3>
-          <p className="text-xs text-slate-600">
-            যেকোনো অধ্যায়ে সরাসরি টেক্সট ও অডিও যুক্ত করুন, অনুচ্ছেদে ১ ক্লিকে টাইমস্ট্যাম্প মেলান অথবা .srt/.vtt ফাইল ইমপোর্ট করুন।
-          </p>
+      {/* Book Picker + Visual Chapter Tabs + "+ Add Next Chapter" */}
+      <div className="space-y-3 bg-slate-50 border border-slate-200 rounded-xl p-3.5">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-2 items-center">
+          <div className="md:col-span-2">
+            <label className="text-[11px] font-bold text-slate-600">কোন বইয়ে অধ্যায় যুক্ত/সম্পাদনা করবেন?</label>
+            <select value={bookId} onChange={(e) => onSelectBook(e.target.value)} className={`${inputCls} bg-white font-semibold`}>
+              {books.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.title} ({(chaptersByBook[b.id] ?? []).length} টি অধ্যায়)
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="text-[11px] font-bold text-slate-600">কনটেন্ট মোড</label>
+            <select value={contentMode} onChange={(e) => setContentMode(e.target.value as ChapterContentMode)} className={`${inputCls} bg-white`}>
+              <option value="text">📝 সরাসরি টেক্সট (Read-Along)</option>
+              <option value="pdf">📄 শুধু PDF (অধ্যায় PDF)</option>
+              <option value="hybrid">📚 হাইব্রিড (টেক্সট + PDF)</option>
+            </select>
+          </div>
         </div>
-        <div className="flex items-center gap-2 text-xs">
-          <label className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 cursor-pointer font-semibold">
-            📂 .txt / .md লোড
-            <input
-              type="file"
-              accept=".txt,.md,text/plain"
-              onChange={async (e) => {
-                const f = e.target.files?.[0];
-                if (f) {
-                  setImportedCues(null);
-                  setText(await f.text());
-                }
-              }}
-              className="hidden"
-            />
-          </label>
-          <label className="px-2.5 py-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-950 cursor-pointer font-semibold">
-            ⏱️ .srt / .vtt / JSON ইমপোর্ট
-            <input
-              type="file"
-              accept=".srt,.vtt,.json,text/plain"
-              onChange={(e) => onImportSubtitleFile(e.target.files?.[0] ?? null)}
-              className="hidden"
-            />
-          </label>
+
+        {/* Visual Chapter Selector Pills */}
+        <div className="space-y-1.5">
+          <div className="text-[11px] font-bold text-slate-600">অধ্যায় নির্বাচন করুন অথবা নতুন অধ্যায় যোগ করুন:</div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {bookChs.map((c) => {
+              const active = c.chapter_no === selectedChapterNo;
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => onSelectChapterNo(c.chapter_no)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition border ${
+                    active
+                      ? "bg-[#0F5132] text-white border-[#0F5132] shadow-sm"
+                      : "bg-white text-slate-800 border-slate-300 hover:bg-emerald-50"
+                  }`}
+                >
+                  অধ্যায় {c.chapter_no} ✓
+                </button>
+              );
+            })}
+
+            <button
+              type="button"
+              onClick={() => onSelectChapterNo(nextNewChNo)}
+              className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-bold transition border ${
+                selectedChapterNo === nextNewChNo && isCreatingNew
+                  ? "bg-amber-400 text-slate-950 border-amber-500 shadow-sm"
+                  : "bg-amber-50 text-amber-950 border-amber-300 hover:bg-amber-100"
+              }`}
+            >
+              <Plus className="w-3.5 h-3.5" /> নতুন অধ্যায় {nextNewChNo} যোগ করুন
+            </button>
+
+            <div className="inline-flex items-center gap-1 ml-auto text-xs">
+              <span className="text-slate-500">কাস্টম অধ্যায় নং:</span>
+              <input
+                type="number"
+                min={1}
+                value={selectedChapterNo}
+                onChange={(e) => onSelectChapterNo(Math.max(1, Number(e.target.value) || 1))}
+                className="w-16 border border-slate-300 rounded-lg px-2 py-1 text-xs bg-white font-bold"
+              />
+            </div>
+          </div>
         </div>
       </div>
 
+      {/* Chapter Metadata Row */}
       <div className="grid grid-cols-1 md:grid-cols-4 gap-2">
-        <select value={bookId} onChange={(e) => setBookId(e.target.value)} className={`${inputCls} md:col-span-2`}>
-          {books.map((b) => (
-            <option key={b.id} value={b.id}>
-              {b.title}
-            </option>
-          ))}
-        </select>
-        <div className="flex items-center gap-1">
-          <label className="text-xs font-semibold whitespace-nowrap">অধ্যায়:</label>
-          <input
-            type="number"
-            min={1}
-            value={chapterNo}
-            onChange={(e) => setChapterNo(Math.max(1, Number(e.target.value) || 1))}
-            className={inputCls}
-          />
+        <div className="md:col-span-2">
+          <label className="text-xs font-semibold">অধ্যায় {selectedChapterNo}-এর শিরোনাম</label>
+          <input value={chapterTitle} onChange={(e) => setChapterTitle(e.target.value)} className={inputCls} />
         </div>
-        <select value={contentMode} onChange={(e) => setContentMode(e.target.value as ChapterContentMode)} className={inputCls}>
-          <option value="text">📝 সরাসরি টেক্সট (Read-Along)</option>
-          <option value="hybrid">📚 হাইব্রিড (টেক্সট + PDF)</option>
-          <option value="pdf">📄 শুধু PDF</option>
-        </select>
+        <div>
+          <label className="text-xs font-semibold">অধ্যায়ের ধরন</label>
+          <select value={chapterType} onChange={(e) => setChapterType(e.target.value as "standard" | "long")} className={`${inputCls} bg-white`}>
+            <option value="standard">Standard (৫২ নম্বর)</option>
+            <option value="long">Long (৬১ নম্বর)</option>
+          </select>
+        </div>
+        <div>
+          <label className="text-xs font-semibold">মোট পৃষ্ঠা</label>
+          <input type="number" min={1} value={totalPages} onChange={(e) => setTotalPages(Math.max(1, Number(e.target.value) || 1))} className={inputCls} />
+        </div>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-        <input
-          value={chapterTitle}
-          onChange={(e) => setChapterTitle(e.target.value)}
-          placeholder="অধ্যায়ের শিরোনাম"
-          className={inputCls}
-        />
-        <label className="border border-dashed border-amber-700 bg-amber-50/40 rounded-lg px-3 py-1.5 text-xs cursor-pointer flex items-center justify-between">
-          <span>🎧 নতুন অডিও MP3/WAV নির্বাচন (ঐচ্ছিক)</span>
-          <input type="file" accept="audio/*" onChange={(e) => onSelectAudioFile(e.target.files?.[0] ?? null)} className="text-[11px] max-w-[190px]" />
+      {/* File Upload Strip: Chapter PDF + Chapter Audio + .txt / .srt */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+        {(contentMode === "pdf" || contentMode === "hybrid") && (
+          <label className="border border-dashed border-sky-700 bg-sky-50/40 rounded-xl p-3 cursor-pointer space-y-1">
+            <div className="font-bold text-sky-950">
+              📄 অধ্যায় {selectedChapterNo}-এর আলাদা PDF আপলোড {chapterPdfUrl ? "(✓ পূর্বের PDF আছে)" : ""}
+            </div>
+            <input
+              type="file"
+              accept="application/pdf"
+              onChange={(e) => setChapterPdfFile(e.target.files?.[0] ?? null)}
+              className="block w-full text-[11px]"
+            />
+          </label>
+        )}
+        <label className="border border-dashed border-amber-700 bg-amber-50/40 rounded-xl p-3 cursor-pointer space-y-1">
+          <div className="font-bold text-amber-950">
+            🎧 অধ্যায় {selectedChapterNo}-এর MP3/WAV অডিও {audioUrl ? "(✓ পূর্বের অডিও আছে)" : "(ঐচ্ছিক)"}
+          </div>
+          <input
+            type="file"
+            accept="audio/*"
+            onChange={(e) => onSelectAudioFile(e.target.files?.[0] ?? null)}
+            className="block w-full text-[11px]"
+          />
         </label>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div className="space-y-1.5">
-          <label className="text-xs font-semibold text-slate-700">
-            ✍️ অধ্যায়ের মূল পাঠ্য ({cues.length}টি শব্দ • প্রতিটি নতুন লাইনে অনুচ্ছেদ ভাগ হবে)
-          </label>
-          <textarea
-            rows={10}
-            value={text}
-            onChange={(e) => {
-              setImportedCues(null);
-              setText(e.target.value);
-            }}
-            placeholder="এখানে অধ্যায়ের সম্পূর্ণ টেক্সট লিখুন বা পেস্ট করুন..."
-            className={`${inputCls} text-xs leading-relaxed`}
-          />
-        </div>
-
-        <div className="space-y-2 bg-slate-50 border border-slate-200 rounded-xl p-3 flex flex-col">
-          <div className="flex flex-wrap justify-between items-center gap-2">
-            <span className="text-xs font-bold text-[#0F5132]">
-              ▶️ লাইভ শব্দে-শব্দে প্রিভিউ • চলমান সময়: {formatTimestampMs(currentMs)}
-            </span>
-            {Object.keys(anchorsMs).length > 0 && (
-              <button
-                type="button"
-                onClick={() => setAnchorsMs({})}
-                className="text-[11px] underline text-slate-600"
-              >
-                অটো টাইমলাইনে রিসেট করুন
-              </button>
-            )}
+      {/* Text & Live Word-by-Word Timestamp Studio */}
+      {(contentMode === "text" || contentMode === "hybrid") && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <label className="font-semibold text-slate-700">
+                ✍️ অধ্যায় {selectedChapterNo}-এর মূল পাঠ্য ({cues.length}টি শব্দ)
+              </label>
+              <div className="flex items-center gap-2">
+                <label className="px-2 py-1 rounded bg-slate-100 hover:bg-slate-200 cursor-pointer font-semibold">
+                  📂 .txt / .md লোড
+                  <input
+                    type="file"
+                    accept=".txt,.md,text/plain"
+                    onChange={async (e) => {
+                      const f = e.target.files?.[0];
+                      if (f) {
+                        setImportedCues(null);
+                        setText(await f.text());
+                      }
+                    }}
+                    className="hidden"
+                  />
+                </label>
+                <label className="px-2 py-1 rounded bg-amber-100 hover:bg-amber-200 text-amber-950 cursor-pointer font-semibold">
+                  ⏱️ .srt / .vtt ইমপোর্ট
+                  <input
+                    type="file"
+                    accept=".srt,.vtt,.json,text/plain"
+                    onChange={(e) => onImportSubtitleFile(e.target.files?.[0] ?? null)}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+            </div>
+            <textarea
+              rows={10}
+              value={text}
+              onChange={(e) => {
+                setImportedCues(null);
+                setText(e.target.value);
+              }}
+              placeholder="এখানে অধ্যায়ের সম্পূর্ণ টেক্সট লিখুন বা পেস্ট করুন..."
+              className={`${inputCls} text-xs leading-relaxed`}
+            />
           </div>
 
-          {activeSrc ? (
-            <audio
-              ref={audioRef}
-              controls
-              src={activeSrc}
-              onLoadedMetadata={(e) => {
-                const dur = e.currentTarget.duration;
-                if (Number.isFinite(dur) && dur > 0) setDurationMs(Math.round(dur * 1000));
-              }}
-              onTimeUpdate={(e) => setCurrentMs(Math.round(e.currentTarget.currentTime * 1000))}
-              className="w-full h-9"
-            />
-          ) : (
-            <p className="text-[11px] text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
-              অডিও ফাইল না দিলেও অ্যান্ড্রয়েড অ্যাপে ফোনের বিল্ট-ইন বাংলা/ইংরেজি অডিও রিডার (TTS) দিয়ে শব্দে-শব্দে হাইলাইট চলবে!
-            </p>
-          )}
+          <div className="space-y-2 bg-slate-50 border border-slate-200 rounded-xl p-3 flex flex-col">
+            <div className="flex flex-wrap justify-between items-center gap-2">
+              <span className="text-xs font-bold text-[#0F5132]">
+                ▶️ শব্দে-শব্দে টাইমস্ট্যাম্প প্রিভিউ • {formatTimestampMs(currentMs)}
+              </span>
+              {Object.keys(anchorsMs).length > 0 && (
+                <button type="button" onClick={() => setAnchorsMs({})} className="text-[11px] underline text-slate-600">
+                  অটো টাইমলাইনে রিসেট
+                </button>
+              )}
+            </div>
 
-          <div className="max-h-60 overflow-y-auto space-y-2.5 pr-1 text-sm leading-relaxed">
-            {paragraphs.length === 0 ? (
-              <p className="text-xs text-slate-400 py-8 text-center">
-                বাম পাশে টেক্সট দিলেই এখানে প্রতিটি শব্দের ক্লিকেবল টাইমস্ট্যাম্প প্রিভিউ দেখা যাবে।
-              </p>
+            {activeSrc ? (
+              <audio
+                ref={audioRef}
+                controls
+                src={activeSrc}
+                onLoadedMetadata={(e) => {
+                  const dur = e.currentTarget.duration;
+                  if (Number.isFinite(dur) && dur > 0) setDurationMs(Math.round(dur * 1000));
+                }}
+                onTimeUpdate={(e) => setCurrentMs(Math.round(e.currentTarget.currentTime * 1000))}
+                className="w-full h-9"
+              />
             ) : (
-              paragraphs.map((_, pIdx) => {
-                const items = cuesByParagraph[pIdx] ?? [];
-                const firstCueMs = items[0]?.cue.s ?? 0;
-                const isAnchored = anchorsMs[pIdx] !== undefined;
-                return (
-                  <div key={pIdx} className="bg-white border border-slate-200 rounded-lg p-2.5 space-y-1.5">
-                    <div className="flex justify-between items-center text-[11px]">
-                      <button
-                        type="button"
-                        onClick={() => seekToMs(firstCueMs)}
-                        className="px-2 py-0.5 rounded bg-emerald-50 text-[#0F5132] font-mono font-bold hover:bg-emerald-100"
-                      >
-                        ▶ {formatTimestampMs(firstCueMs)}
-                      </button>
-                      {activeSrc && (
+              <p className="text-[11px] text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+                MP3 না দিলেও অ্যান্ড্রয়েড অ্যাপে ফোনের বিল্ট-ইন ভয়েস (TTS) দিয়ে শব্দে-শব্দে হাইলাইট কাজ করবে।
+              </p>
+            )}
+
+            <div className="max-h-56 overflow-y-auto space-y-2 pr-1 text-sm leading-relaxed">
+              {paragraphs.length === 0 ? (
+                <p className="text-xs text-slate-400 py-8 text-center">টেক্সট দিলেই এখানে টাইমস্ট্যাম্প প্রিভিউ দেখাবে।</p>
+              ) : (
+                paragraphs.map((_, pIdx) => {
+                  const items = cuesByParagraph[pIdx] ?? [];
+                  const firstCueMs = items[0]?.cue.s ?? 0;
+                  const isAnchored = anchorsMs[pIdx] !== undefined;
+                  return (
+                    <div key={pIdx} className="bg-white border border-slate-200 rounded-lg p-2.5 space-y-1">
+                      <div className="flex justify-between items-center text-[11px]">
                         <button
                           type="button"
-                          onClick={() => markParagraphHere(pIdx)}
-                          className={`px-2 py-0.5 rounded font-semibold ${
-                            isAnchored ? "bg-amber-300 text-slate-950" : "bg-slate-100 hover:bg-slate-200 text-slate-700"
-                          }`}
+                          onClick={() => seekToMs(firstCueMs)}
+                          className="px-2 py-0.5 rounded bg-emerald-50 text-[#0F5132] font-mono font-bold"
                         >
-                          {isAnchored ? `✓ সিঙ্কড (${formatTimestampMs(anchorsMs[pIdx])})` : "⏱️ এই অনুচ্ছেদ এখানে সিঙ্ক করুন"}
+                          ▶ {formatTimestampMs(firstCueMs)}
                         </button>
-                      )}
-                    </div>
-                    <p className="text-xs leading-6 text-slate-800">
-                      {items.map(({ cue, globalIdx }) => {
-                        const active = globalIdx === activeWordIdx;
-                        return (
+                        {activeSrc && (
+                          <button
+                            type="button"
+                            onClick={() => markParagraphHere(pIdx)}
+                            className={`px-2 py-0.5 rounded font-semibold ${
+                              isAnchored ? "bg-amber-300 text-slate-950" : "bg-slate-100 hover:bg-slate-200 text-slate-700"
+                            }`}
+                          >
+                            {isAnchored ? `✓ সিঙ্কড (${formatTimestampMs(anchorsMs[pIdx])})` : "⏱️ এখানে সিঙ্ক করুন"}
+                          </button>
+                        )}
+                      </div>
+                      <p className="text-xs leading-6 text-slate-800">
+                        {items.map(({ cue, globalIdx }) => (
                           <span
                             key={globalIdx}
                             onClick={() => seekToMs(cue.s)}
-                            title={`${formatTimestampMs(cue.s)}`}
-                            className={`cursor-pointer rounded px-0.5 transition ${
-                              active ? "bg-amber-300 text-slate-950 font-bold shadow-sm" : "hover:bg-emerald-100"
+                            className={`cursor-pointer rounded px-0.5 ${
+                              globalIdx === activeWordIdx ? "bg-amber-300 text-slate-950 font-bold" : "hover:bg-emerald-100"
                             }`}
                           >
                             {cue.w}{" "}
                           </span>
-                        );
-                      })}
-                    </p>
-                  </div>
-                );
-              })
-            )}
+                        ))}
+                      </p>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Flash Notes & Writing Task Prompt Editor */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 bg-slate-50 border border-slate-200 rounded-xl p-3.5">
+        <div className="space-y-1">
+          <label className="text-xs font-bold text-slate-700">📌 অধ্যায়ের ফ্ল্যাশ নোট (প্রতি লাইনে ১টি মূল পয়েন্ট)</label>
+          <textarea
+            rows={3}
+            value={flashNotesText}
+            onChange={(e) => setFlashNotesText(e.target.value)}
+            placeholder="পয়েন্ট ১&#10;পয়েন্ট ২"
+            className={`${inputCls} text-xs bg-white`}
+          />
+        </div>
+        <div className="space-y-1.5">
+          <label className="text-xs font-bold text-slate-700">✍️ গবেষণা রাইটিং টাস্ক নির্দেশনা (Writing Prompt)</label>
+          <textarea
+            rows={2}
+            value={writingPrompt}
+            onChange={(e) => setWritingPrompt(e.target.value)}
+            className={`${inputCls} text-xs bg-white`}
+          />
+          <div className="grid grid-cols-2 gap-2 text-xs">
+            <div className="flex items-center gap-1.5">
+              <span className="text-slate-600">ন্যূনতম শব্দ:</span>
+              <input type="number" value={minWords} onChange={(e) => setMinWords(Number(e.target.value) || 300)} className={`${inputCls} py-1 bg-white`} />
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span className="text-slate-600">সর্বোচ্চ শব্দ:</span>
+              <input type="number" value={maxWords} onChange={(e) => setMaxWords(Number(e.target.value) || 700)} className={`${inputCls} py-1 bg-white`} />
+            </div>
           </div>
         </div>
       </div>
 
-      <Btn onClick={saveChapterSync} busy={busy} className="w-full py-2.5 text-sm">
-        💾 অধ্যায় {chapterNo}-এর টেক্সট ও শব্দে-শব্দে টাইমস্ট্যাম্প সার্ভারে সংরক্ষণ করুন
-      </Btn>
+      <div className="flex flex-wrap gap-2">
+        <Btn onClick={saveChapter} busy={busy} className="flex-1 py-2.5 text-sm">
+          💾 {isCreatingNew ? `নতুন অধ্যায় ${selectedChapterNo} তৈরি ও সংরক্ষণ করুন` : `অধ্যায় ${selectedChapterNo}-এর সব পরিবর্তন সংরক্ষণ করুন`}
+        </Btn>
+      </div>
     </Card>
   );
 }
 
-function TemplateImporter({ books, notify, onImported }: { books: BookRow[]; notify: TabProps["notify"]; onImported: () => void }) {
-  const [bookId, setBookId] = useState(books[0]?.id ?? "");
+/* ============================================================================
+   3. CHAPTER-AWARE QUIZ & EXERCISE TEMPLATE IMPORTER
+============================================================================ */
+function TemplateImporter({
+  books,
+  chaptersByBook,
+  initialBookId,
+  initialChapterNo,
+  notify,
+  onImported,
+}: {
+  books: BookRow[];
+  chaptersByBook: Record<string, ChapterRow[]>;
+  initialBookId: string;
+  initialChapterNo: number;
+  notify: TabProps["notify"];
+  onImported: () => void;
+}) {
+  const [bookId, setBookId] = useState(initialBookId || books[0]?.id || "");
+  const [overrideChapterNo, setOverrideChapterNo] = useState<number>(initialChapterNo || 1);
   const [raw, setRaw] = useState("");
-  const [replace, setReplace] = useState(false);
+  const [replace, setReplace] = useState(true);
   const [preview, setPreview] = useState<ParsedTemplate | null>(null);
   const [parseErr, setParseErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    if (!bookId && books[0]) setBookId(books[0].id);
-  }, [books, bookId]);
+    if (initialBookId) setBookId(initialBookId);
+    if (initialChapterNo) setOverrideChapterNo(initialChapterNo);
+  }, [initialBookId, initialChapterNo]);
 
   const check = (txt: string) => {
     setRaw(txt);
@@ -755,7 +1409,9 @@ function TemplateImporter({ books, notify, onImported }: { books: BookRow[]; not
       return;
     }
     try {
-      setPreview(parseTemplate(txt));
+      const p = parseTemplate(txt);
+      setPreview(p);
+      if (p.chapterNo) setOverrideChapterNo(p.chapterNo);
       setParseErr(null);
     } catch (e) {
       setPreview(null);
@@ -763,35 +1419,27 @@ function TemplateImporter({ books, notify, onImported }: { books: BookRow[]; not
     }
   };
 
-  const onFile = async (f: File | null) => {
-    if (!f) return;
-    check(await f.text());
-  };
-
   const submit = async () => {
-    if (!bookId) {
-      notify("একটি বই নির্বাচন করুন।", "err");
-      return;
-    }
+    if (!bookId || !preview) return;
     setBusy(true);
     try {
-      const p = parseTemplate(raw);
+      const targetChNo = Math.max(1, overrideChapterNo || preview.chapterNo || 1);
       const { error } = await server().rpc("import_exercise_template_rpc", {
         p_book_id: bookId,
-        p_chapter_no: p.chapterNo,
-        p_title: p.chapterTitle || `অধ্যায় ${p.chapterNo}`,
-        p_type: p.chapterType,
-        p_total_pages: p.totalPages,
-        p_flash_notes: p.flashNotes,
-        p_learning_outcomes: p.learningOutcomes,
-        p_writing_prompt: p.writingPrompt,
-        p_min_words: p.minWords,
-        p_max_words: p.maxWords,
-        p_questions: p.questions,
+        p_chapter_no: targetChNo,
+        p_title: preview.chapterTitle || `অধ্যায় ${targetChNo}`,
+        p_type: preview.chapterType,
+        p_total_pages: preview.totalPages,
+        p_flash_notes: preview.flashNotes,
+        p_learning_outcomes: preview.learningOutcomes,
+        p_writing_prompt: preview.writingPrompt,
+        p_min_words: preview.minWords,
+        p_max_words: preview.maxWords,
+        p_questions: preview.questions,
         p_replace_questions: replace,
       });
       if (error) throw error;
-      notify(`অধ্যায় ${p.chapterNo}: ${p.questions.length} টি প্রশ্ন ও ফ্ল্যাশ নোট ইমপোর্ট হয়েছে!`);
+      notify(`✓ অধ্যায় ${targetChNo}-এ ${preview.questions.length} টি প্রশ্ন ও অনুশীলনী সফলভাবে ইমপোর্ট হয়েছে!`);
       setRaw("");
       setPreview(null);
       onImported();
@@ -802,56 +1450,186 @@ function TemplateImporter({ books, notify, onImported }: { books: BookRow[]; not
     }
   };
 
+  const bookChs = chaptersByBook[bookId] ?? [];
+
   return (
     <Card className="space-y-3">
       <div className="flex flex-wrap justify-between items-center gap-2">
-        <h3 className="text-sm font-bold">📝 নির্ধারিত অনুশীলনী টেমপ্লেট ইমপোর্টার</h3>
+        <div>
+          <h3 className="text-base font-bold text-[#0F5132]">📝 যেকোনো অধ্যায়ের (১, ২, ৩...N) কুইজ ও প্রশ্ন ইমপোর্টার</h3>
+          <p className="text-xs text-slate-600">
+            যেকোনো AI-তে আপনার অধ্যায়ের টেক্সট ও নিচের প্রম্পট দিলেই ৩০/৩৬টি প্রশ্নের রেডি টেমপ্লেট তৈরি হয়ে যাবে।
+          </p>
+        </div>
         <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={async () => {
               await navigator.clipboard.writeText(AI_GENERATOR_PROMPT_BN);
-              notify("🤖 AI প্রম্পট কপি হয়েছে! যেকোনো AI-তে আপনার টেক্সট/PDF দিয়ে এটি পেস্ট করলেই পূর্ণাঙ্গ টেমপ্লেট পেয়ে যাবেন।");
+              notify("🤖 AI প্রম্পট কপি হয়েছে! ChatGPT/Gemini-তে অধ্যায়ের টেক্সটসহ পেস্ট করুন।");
             }}
-            className="text-xs px-2.5 py-1 rounded-md bg-amber-100 hover:bg-amber-200 text-amber-950 font-semibold"
+            className="text-xs px-3 py-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-950 font-bold"
           >
-            🤖 AI প্রম্পট কপি
+            🤖 ১-ক্লিক AI প্রম্পট কপি
           </button>
           <button type="button" onClick={() => check(SAMPLE_TEMPLATE_BN)} className="text-xs underline text-[#0F5132] font-semibold">
             নমুনা লোড করুন
           </button>
         </div>
       </div>
-      <select value={bookId} onChange={(e) => setBookId(e.target.value)} className={inputCls}>
-        <option value="">— বই নির্বাচন করুন —</option>
-        {books.map((b) => (
-          <option key={b.id} value={b.id}>
-            {b.title}
-          </option>
-        ))}
-      </select>
-      <input type="file" accept=".txt,.md,.json,.csv" onChange={(e) => onFile(e.target.files?.[0] ?? null)} className="text-xs" />
+
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+        <div className="md:col-span-2">
+          <label className="text-xs font-semibold">বই নির্বাচন করুন</label>
+          <select value={bookId} onChange={(e) => setBookId(e.target.value)} className={inputCls}>
+            {books.map((b) => (
+              <option key={b.id} value={b.id}>
+                {b.title}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <label className="text-xs font-semibold">কোন অধ্যায়ে প্রশ্ন বসবে? (অধ্যায় নং)</label>
+          <input
+            type="number"
+            min={1}
+            value={overrideChapterNo}
+            onChange={(e) => setOverrideChapterNo(Math.max(1, Number(e.target.value) || 1))}
+            className={`${inputCls} font-bold`}
+          />
+          {bookChs.length > 0 && (
+            <p className="text-[10px] text-slate-500 mt-0.5">
+              বিদ্যমান অধ্যায়: {bookChs.map((c) => c.chapter_no).join(", ")} (নতুন নম্বর দিলে অধ্যায় তৈরি হয়ে যাবে)
+            </p>
+          )}
+        </div>
+      </div>
+
+      <input type="file" accept=".txt,.md,.json,.csv" onChange={async (e) => { const f = e.target.files?.[0]; if (f) check(await f.text()); }} className="text-xs" />
       <textarea
         value={raw}
         onChange={(e) => check(e.target.value)}
-        rows={8}
-        placeholder="এখানে টেমপ্লেট (.txt / .md / JSON / CSV) পেস্ট করুন..."
+        rows={9}
+        placeholder="এখানে অনুশীলনী টেমপ্লেট পেস্ট করুন..."
         className={`${inputCls} font-mono text-xs`}
       />
       {parseErr && <p className="text-xs text-red-700">{parseErr}</p>}
       {preview && (
         <div className="bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2 text-xs text-emerald-950">
-          প্রস্তুত: <strong>অধ্যায় {preview.chapterNo}</strong> ({preview.chapterTitle || "শিরোনামহীন"}) —{" "}
-          <strong>{preview.questions.length}</strong> টি প্রশ্ন, <strong>{preview.flashNotes.length}</strong> টি ফ্ল্যাশ নোট।
+          প্রস্তুত: <strong>অধ্যায় {overrideChapterNo}</strong> — <strong>{preview.questions.length}</strong> টি প্রশ্ন,{" "}
+          <strong>{preview.flashNotes.length}</strong> টি ফ্ল্যাশ নোট ইমপোর্ট হবে।
         </div>
       )}
       <label className="flex items-center gap-2 text-xs">
         <input type="checkbox" checked={replace} onChange={(e) => setReplace(e.target.checked)} />
-        পূর্বের প্রশ্ন মুছে নতুন প্রশ্ন বসান
+        ওই অধ্যায়ের পুরোনো প্রশ্ন থাকলে মুছে নতুন প্রশ্ন বসান
       </label>
-      <Btn onClick={submit} disabled={!preview || !bookId} busy={busy} className="w-full py-2 text-sm">
-        📥 সার্ভারে অনুশীলনী ইমপোর্ট করুন
+      <Btn onClick={submit} disabled={!preview || !bookId} busy={busy} className="w-full py-2.5 text-sm">
+        📥 অধ্যায় {overrideChapterNo}-এ প্রশ্নপত্র সংরক্ষণ করুন
       </Btn>
     </Card>
+  );
+}
+
+/* ============================================================================
+   4. EDIT BOOK METADATA MODAL
+============================================================================ */
+function EditBookModal({
+  book,
+  notify,
+  onClose,
+  onSaved,
+}: {
+  book: BookRow;
+  notify: TabProps["notify"];
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const [title, setTitle] = useState(book.title);
+  const [author, setAuthor] = useState(book.author);
+  const [category, setCategory] = useState(book.category);
+  const [price, setPrice] = useState(Number(book.physical_price_bdt) || 0);
+  const [firstFree, setFirstFree] = useState(book.is_first_chapter_free);
+  const [minMembers, setMinMembers] = useState(book.min_members_default || 10);
+  const [attribution, setAttribution] = useState(book.source_attribution ?? "");
+  const [newPdf, setNewPdf] = useState<File | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      let pdfUrl: string | null = null;
+      if (newPdf) {
+        pdfUrl = await uploadStorageFile("sparc-books", "pdfs", newPdf);
+      }
+      const { error } = await server().rpc("update_book_metadata_admin_rpc", {
+        p_book_id: book.id,
+        p_title: title.trim(),
+        p_author: author.trim(),
+        p_category: category.trim(),
+        p_price_bdt: price,
+        p_is_first_chapter_free: firstFree,
+        p_min_members: minMembers,
+        p_pdf_url: pdfUrl,
+        p_source_attribution: attribution.trim(),
+      });
+      if (error) throw error;
+      notify("✓ বইয়ের তথ্য আপডেট হয়েছে!");
+      onSaved();
+    } catch (er) {
+      notify(friendlyError(er), "err");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-40 bg-black/50 flex items-center justify-center p-4">
+      <div className="bg-white rounded-2xl max-w-lg w-full p-5 space-y-3 shadow-xl">
+        <h3 className="text-base font-bold">✏️ বইয়ের তথ্য সম্পাদনা</h3>
+        <form onSubmit={save} className="space-y-3 text-xs">
+          <div>
+            <label className="font-semibold">বইয়ের শিরোনাম</label>
+            <input value={title} onChange={(e) => setTitle(e.target.value)} required className={inputCls} />
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="font-semibold">লেখক</label>
+              <input value={author} onChange={(e) => setAuthor(e.target.value)} className={inputCls} />
+            </div>
+            <div>
+              <label className="font-semibold">ক্যাটাগরি</label>
+              <input value={category} onChange={(e) => setCategory(e.target.value)} className={inputCls} />
+            </div>
+            <div>
+              <label className="font-semibold">হার্ডকপি মূল্য (৳)</label>
+              <input type="number" min={0} value={price} onChange={(e) => setPrice(Number(e.target.value) || 0)} className={inputCls} />
+            </div>
+            <div>
+              <label className="font-semibold">ন্যূনতম সদস্যসংখ্যা</label>
+              <input type="number" min={2} value={minMembers} onChange={(e) => setMinMembers(Math.max(2, Number(e.target.value) || 10))} className={inputCls} />
+            </div>
+          </div>
+          <div>
+            <label className="font-semibold">নতুন মূল PDF প্রতিস্থাপন (ঐচ্ছিক)</label>
+            <input type="file" accept="application/pdf" onChange={(e) => setNewPdf(e.target.files?.[0] ?? null)} className="mt-1 block w-full text-xs" />
+          </div>
+          <div>
+            <label className="font-semibold">সূত্র / অনুমতি নোট</label>
+            <input value={attribution} onChange={(e) => setAttribution(e.target.value)} className={inputCls} />
+          </div>
+          <label className="flex items-center gap-2 font-semibold">
+            <input type="checkbox" checked={firstFree} onChange={(e) => setFirstFree(e.target.checked)} />
+            ১ম অধ্যায় ফ্রি ট্রায়াল চালু রাখুন
+          </label>
+          <div className="flex justify-end gap-2 pt-2">
+            <Btn variant="ghost" onClick={onClose}>বাতিল</Btn>
+            <Btn type="submit" busy={busy}>✓ সংরক্ষণ করুন</Btn>
+          </div>
+        </form>
+      </div>
+    </div>
   );
 }

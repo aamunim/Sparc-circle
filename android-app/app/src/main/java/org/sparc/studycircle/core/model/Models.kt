@@ -339,6 +339,7 @@ data class ChapterItem(
     val maxWords: Int = 700,
     val contentMode: String = "pdf",
     val fullTextContent: String = "",
+    val chapterPdfUrl: String = "",
     val wordTimestamps: List<WordTimestampCue> = emptyList()
 )
 

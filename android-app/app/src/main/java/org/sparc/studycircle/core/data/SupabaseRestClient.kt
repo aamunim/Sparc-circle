@@ -474,6 +474,7 @@ class SupabaseRestClient(
                     maxWords = o["writing_max_words"]?.jsonPrimitive?.intOrNull ?: 700,
                     contentMode = rawContentMode,
                     fullTextContent = rawFullText,
+                    chapterPdfUrl = o["chapter_pdf_url"]?.jsonPrimitive?.contentOrNull ?: "",
                     wordTimestamps = parsedWordCues
                 )
             }.groupBy({ it.first }, { it.second })
