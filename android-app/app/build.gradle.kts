@@ -18,8 +18,8 @@ android {
         applicationId = "org.sparc.studycircle"
         minSdk = 26
         targetSdk = 36
-        versionCode = 433
-        versionName = "4.3.3"
+        versionCode = 440
+        versionName = "4.4.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

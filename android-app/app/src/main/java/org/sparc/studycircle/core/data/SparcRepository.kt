@@ -1718,15 +1718,16 @@ class SparcRepository(
         _state.update { it.copy(lastAiFeedback = feedback) }
     }
 
-    fun submitChapterWritingTask(chapter: ChapterItem, content: String) {
+    fun submitChapterWritingTask(chapter: ChapterItem, content: String, submissionUrl: String = "") {
         val wordCount = content.trim().split(Regex("\\s+")).count { it.isNotBlank() }
-        if (wordCount < 20) {
+        val hasValidUrl = submissionUrl.trim().startsWith("http://") || submissionUrl.trim().startsWith("https://")
+        if (wordCount < 15 && !hasValidUrl) {
             _state.update {
                 it.copy(
                     statusBannerMessage = if (it.appLanguage == "en") {
-                        "Please write a detailed academic paragraph (at least 20 words)."
+                        "Please write at least 15 words or attach a Google Drive link."
                     } else {
-                        "অনুগ্রহ করে বিস্তারিত একাডেমিক অনুচ্ছেদ লিখুন।"
+                        "অনুগ্রহ করে অনুচ্ছেদ লিখুন অথবা বৈধ Google Drive লিংক যুক্ত করুন।"
                     }
                 )
             }
@@ -1743,7 +1744,8 @@ class SparcRepository(
             )
             val updatedBase = existing.copy(
                 writingSubmitted = true,
-                writingContent = content.trim()
+                writingContent = content.trim(),
+                writingSubmissionUrl = submissionUrl.trim()
             )
             val evaluated = SparcDomainEngine.evaluateProgressVerification(updatedBase, chapter.type)
             val newBadges = if ("Research Proposal Writer" !in s.currentUser.earnedBadges) {
@@ -1763,15 +1765,15 @@ class SparcRepository(
                     evaluated.stage == ProgressStage.LEARNING_VERIFIED ->
                         "রাইটিং টাস্ক জমা হয়েছে এবং অধ্যায়টি 'Learning Verified' হিসেবে উন্নীত হয়েছে!"
                     s.appLanguage == "en" ->
-                        "Writing task saved (+30 points)!"
+                        "Writing / practical task saved (+30 points)!"
                     else ->
-                        "রাইটিং টাস্ক সংরক্ষিত হয়েছে (+৩০ পয়েন্ট)!"
+                        "রাইটিং / প্র্যাকটিক্যাল টাস্ক সংরক্ষিত হয়েছে (+৩০ পয়েন্ট)!"
                 }
             )
         }
         if (circleId.isNotBlank()) {
             launchRemoteSync {
-                supabaseClient.submitWritingTaskRemote(circleId, chapter.chapterNo, content, lang).getOrThrow()
+                supabaseClient.submitWritingTaskRemote(circleId, chapter.chapterNo, content, lang, submissionUrl).getOrThrow()
                 syncFromSupabaseNow(silent = true)
             }
         }
@@ -2167,15 +2169,16 @@ class SparcRepository(
         return Result.success(parsed.questions.size)
     }
 
-    fun submitWritingForHumanEvaluation(chapter: ChapterItem, content: String) {
-        submitChapterWritingTask(chapter, content)
-        if (content.trim().split(Regex("\\s+")).count { it.isNotBlank() } >= 20) {
+    fun submitWritingForHumanEvaluation(chapter: ChapterItem, content: String, submissionUrl: String = "") {
+        submitChapterWritingTask(chapter, content, submissionUrl)
+        val hasValidUrl = submissionUrl.trim().startsWith("http://") || submissionUrl.trim().startsWith("https://")
+        if (content.trim().split(Regex("\\s+")).count { it.isNotBlank() } >= 15 || hasValidUrl) {
             _state.update { s ->
                 s.copy(
                     statusBannerMessage = if (s.appLanguage == "en") {
                         "✓ Submitted to Human Supervisor/Mentor queue for authentic evaluation!"
                     } else {
-                        "✓ আপনার লেখাটি মানব সুপারভাইজার/মেন্টরের কাছে Evaluate করার জন্য জমা হয়েছে!"
+                        "✓ আপনার কাজ মানব সুপারভাইজার/মেন্টরের কাছে Evaluate করার জন্য জমা হয়েছে!"
                     }
                 )
             }

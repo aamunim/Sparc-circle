@@ -43,6 +43,7 @@ interface Writing {
   word_count: number;
   supervisor_approved: boolean;
   ai_feedback: unknown;
+  submission_url?: string | null;
 }
 
 interface QueueData {
@@ -156,7 +157,7 @@ export default function MentorQueueTab({ me, notify }: TabProps) {
 
         const { data: ws } = await sb
           .from("writing_submissions")
-          .select("progress_id,title,content,word_count,supervisor_approved,ai_feedback")
+          .select("progress_id,title,content,word_count,supervisor_approved,ai_feedback,submission_url")
           .in("progress_id", progressIds);
         (ws ?? []).forEach((w) => (writings[w.progress_id] = w as Writing));
       }
@@ -355,14 +356,26 @@ function EvaluationCard({
         <div className="p-4 rounded-lg bg-emerald-50/60 border border-emerald-200 space-y-2">
           <div className="flex flex-wrap justify-between items-center gap-2">
             <span className="text-xs font-bold text-emerald-950">
-              ✍️ রাইটিং টাস্ক: {writing.title} ({writing.word_count} শব্দ)
+              ✍️ রাইটিং / প্র্যাকটিক্যাল টাস্ক: {writing.title} ({writing.word_count} শব্দ)
             </span>
             <label className="flex items-center gap-2 text-xs font-semibold">
               <input type="checkbox" checked={approveWriting} onChange={(e) => setApproveWriting(e.target.checked)} />
               মানব মূল্যায়নে অনুমোদিত
             </label>
           </div>
-          <p className="text-sm text-slate-800 whitespace-pre-wrap max-h-56 overflow-y-auto">{writing.content}</p>
+          {writing.submission_url && (
+            <a
+              href={writing.submission_url}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0F5132] text-white text-xs font-bold hover:bg-emerald-900"
+            >
+              🔗 জমাকৃত Google Drive / প্র্যাকটিক্যাল ফাইল খুলুন ↗
+            </a>
+          )}
+          {writing.content && (
+            <p className="text-sm text-slate-800 whitespace-pre-wrap max-h-56 overflow-y-auto">{writing.content}</p>
+          )}
           {writing.ai_feedback != null && (
             <p className="text-[11px] text-slate-500">ℹ️ AI মতামত সংযুক্ত আছে (সহায়ক মাত্র; AI ভুল করতে পারে)।</p>
           )}

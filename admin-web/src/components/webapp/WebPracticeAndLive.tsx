@@ -617,6 +617,29 @@ export default function WebPracticeAndLive({
             )}
           </Card>
 
+          {/* 40-Min Presentation Slide Outline (from Excel Sheet 3) */}
+          {activeChapter?.slidePlan && activeChapter.slidePlan.length > 0 && (
+            <Card className="space-y-2.5 bg-emerald-50/40 border-emerald-200">
+              <h3 className="text-sm font-bold text-emerald-950 flex items-center gap-1.5">
+                <Presentation className="w-4 h-4 text-[#0F5132]" /> উপস্থাপকের ৪০-মিনিট স্লাইড আউটলাইন (অধ্যায় {activeChapter.chapterNo})
+              </h3>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
+                {activeChapter.slidePlan.map((sl, i) => (
+                  <div key={i} className="p-3 rounded-xl bg-white border border-emerald-200 space-y-1">
+                    <div className="flex items-center justify-between font-bold text-slate-900">
+                      <span>{sl.title}</span>
+                      <Pill tone="emerald">{sl.duration_min} মি.</Pill>
+                    </div>
+                    <p className="text-slate-700">{sl.focus_bn || sl.focus_en}</p>
+                    {sl.activity && (
+                      <p className="text-[11px] font-semibold text-[#0F5132]">🎯 অ্যাক্টিভিটি: {sl.activity}</p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </Card>
+          )}
+
           {/* Scheduled Online Sessions List */}
           {circleSessions.length > 0 && (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

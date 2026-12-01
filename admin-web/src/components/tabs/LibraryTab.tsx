@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BookPlus, Edit3, FileQuestion, Headphones, Layers, Plus, Trash2 } from "lucide-react";
+import { BookPlus, Edit3, FileQuestion, FileSpreadsheet, Headphones, Layers, Plus, Trash2 } from "lucide-react";
 import { friendlyError, server } from "@/lib/server";
 import { AI_GENERATOR_PROMPT_BN, parseTemplate, ParsedTemplate, SAMPLE_TEMPLATE_BN } from "@/lib/templateParser";
 import {
@@ -14,6 +14,7 @@ import {
   WordCue,
 } from "@/lib/wordSync";
 import { Btn, Card, Empty, ErrorBox, Loading, Pill, SectionTitle, inputCls } from "@/components/ui";
+import ExcelBookImporter from "@/components/tabs/ExcelBookImporter";
 import type { TabProps } from "@/components/SparcAdminPortal";
 
 interface BookRow {
@@ -50,7 +51,7 @@ interface ChapterRow {
   writing_max_words?: number;
 }
 
-type StudioSubView = "catalog" | "new_book" | "chapter_editor" | "quiz_importer";
+type StudioSubView = "catalog" | "excel_importer" | "new_book" | "chapter_editor" | "quiz_importer";
 
 async function readAudioDurationMs(file: File): Promise<number> {
   return new Promise((resolve) => {
@@ -179,11 +180,16 @@ export default function LibraryTab({ me, notify }: TabProps) {
         📚 পূর্ণাঙ্গ বই ও বহু-অধ্যায় (Multi-Chapter) লাইব্রেরি স্টুডিও ({books.length} টি বই)
       </SectionTitle>
 
-      {/* Clear 4-Mode Studio Sub-Navigation */}
+      {/* Clear 5-Mode Studio Sub-Navigation */}
       <div className="bg-white border border-slate-200 rounded-xl p-1.5 flex flex-wrap gap-1.5 shadow-sm">
         <SubNavBtn active={subView === "catalog"} onClick={() => setSubView("catalog")} icon={Layers}>
           বই ও সব অধ্যায় তালিকা ({books.length})
         </SubNavBtn>
+        {canEdit && (
+          <SubNavBtn active={subView === "excel_importer"} onClick={() => setSubView("excel_importer")} icon={FileSpreadsheet}>
+            📊 মাস্টার এক্সেল (.xlsx) ইম্পোর্ট
+          </SubNavBtn>
+        )}
         {isAdmin && (
           <SubNavBtn active={subView === "new_book"} onClick={() => setSubView("new_book")} icon={BookPlus}>
             + নতুন বই ও একসাথে বহু-অধ্যায় প্রকাশ
@@ -202,6 +208,22 @@ export default function LibraryTab({ me, notify }: TabProps) {
       </div>
 
       <ErrorBox message={err} />
+
+      {/* =====================================================================
+          SUB-VIEW 0: 7-SHEET MASTER EXCEL (.XLSX) BOOK IMPORTER
+      ===================================================================== */}
+      {subView === "excel_importer" && canEdit && (
+        <ExcelBookImporter
+          existingBooks={books}
+          notify={notify}
+          onImported={(bookId) => {
+            load().then(() => {
+              if (bookId) setSelectedBookId(bookId);
+              setSubView("catalog");
+            });
+          }}
+        />
+      )}
 
       {/* =====================================================================
           SUB-VIEW 1: NEW BOOK + MULTI-CHAPTER PUBLISHER

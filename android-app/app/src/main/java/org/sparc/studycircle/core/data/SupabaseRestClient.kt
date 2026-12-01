@@ -454,6 +454,10 @@ class SupabaseRestClient(
                 val rawContentMode = o["content_mode"]?.jsonPrimitive?.contentOrNull
                     ?: if (rawFullText.isNotBlank()) "text" else "pdf"
 
+                val pracObj = runCatching { o["practical_task"]?.jsonObject }.getOrNull()
+                val pracRubric = pracObj?.get("grading_rubric")?.jsonPrimitive?.contentOrNull ?: ""
+                val pracSubType = pracObj?.get("submission_type")?.jsonPrimitive?.contentOrNull ?: ""
+
                 bId to ChapterItem(
                     id = chId,
                     bookId = bId,
@@ -475,7 +479,9 @@ class SupabaseRestClient(
                     contentMode = rawContentMode,
                     fullTextContent = rawFullText,
                     chapterPdfUrl = o["chapter_pdf_url"]?.jsonPrimitive?.contentOrNull ?: "",
-                    wordTimestamps = parsedWordCues
+                    wordTimestamps = parsedWordCues,
+                    practicalRubric = pracRubric,
+                    practicalSubmissionType = pracSubType
                 )
             }.groupBy({ it.first }, { it.second })
 
@@ -589,9 +595,10 @@ class SupabaseRestClient(
             val visibleWritingArr = getJsonArray("writing_submissions?select=*")
             val writingByProgId = visibleWritingArr.associate { el ->
                 val o = el.jsonObject
-                (o["progress_id"]?.jsonPrimitive?.contentOrNull ?: "") to (
-                    (o["content"]?.jsonPrimitive?.contentOrNull ?: "") to
-                        (o["supervisor_approved"]?.jsonPrimitive?.booleanOrNull ?: false)
+                (o["progress_id"]?.jsonPrimitive?.contentOrNull ?: "") to Triple(
+                    o["content"]?.jsonPrimitive?.contentOrNull ?: "",
+                    o["supervisor_approved"]?.jsonPrimitive?.booleanOrNull ?: false,
+                    o["submission_url"]?.jsonPrimitive?.contentOrNull ?: ""
                 )
             }
             val visibleSubArr = getJsonArray("exercise_submissions?select=*")
@@ -614,7 +621,7 @@ class SupabaseRestClient(
                 val openScores = o["open_question_scores"]?.jsonObject?.entries?.mapNotNull { (k, v) ->
                     v.jsonPrimitive.intOrNull?.let { k to it }
                 }?.toMap() ?: emptyMap()
-                val wrPair = writingByProgId[pid]
+                val wrTriple = writingByProgId[pid]
                 ChapterProgressState(
                     id = pid,
                     circleId = cid,
@@ -638,8 +645,9 @@ class SupabaseRestClient(
                     redFlagIndicators = o["red_flag_indicators"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull } ?: emptyList(),
                     needsSupport = o["needs_support"]?.jsonPrimitive?.booleanOrNull ?: false,
                     writingSubmitted = o["writing_task_submitted"]?.jsonPrimitive?.booleanOrNull ?: false,
-                    writingContent = wrPair?.first ?: "",
-                    writingSupervisorApproved = wrPair?.second ?: false
+                    writingContent = wrTriple?.first ?: "",
+                    writingSupervisorApproved = wrTriple?.second ?: false,
+                    writingSubmissionUrl = wrTriple?.third ?: ""
                 )
             }
 
@@ -1427,7 +1435,8 @@ class SupabaseRestClient(
         circleId: String,
         chapterNo: Int,
         content: String,
-        language: String
+        language: String,
+        submissionUrl: String = ""
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             check(hasAuthenticatedUser && isUuid(circleId))
@@ -1438,6 +1447,9 @@ class SupabaseRestClient(
                     put("p_chapter_no", chapterNo)
                     put("p_content", content)
                     put("p_language", language)
+                    if (submissionUrl.isNotBlank()) {
+                        put("p_submission_url", submissionUrl.trim())
+                    }
                 }
             ).jsonObject
             res["status"]?.jsonPrimitive?.contentOrNull ?: "Exercises Submitted"

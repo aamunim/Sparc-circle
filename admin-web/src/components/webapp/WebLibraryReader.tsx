@@ -1048,11 +1048,35 @@ export default function WebLibraryReader({
             </div>
           </Card>
 
-          {/* 3. Chapter Flash Notes */}
+          {/* 3a. Page-by-Page Reading Matrix (from Excel Sheet 3) */}
+          {activeChapter?.readingMatrix && activeChapter.readingMatrix.length > 0 && (
+            <Card className="space-y-2 bg-emerald-50/40 border-emerald-200">
+              <h3 className="text-xs font-bold text-emerald-950 uppercase tracking-wide">
+                🗺️ পৃষ্ঠাভিত্তিক পাঠ নির্দেশিকা (Reading Matrix)
+              </h3>
+              <div className="space-y-1.5 text-xs">
+                {activeChapter.readingMatrix.map((rm, idx) => (
+                  <div key={idx} className="p-2 rounded-lg bg-white border border-emerald-100 space-y-0.5">
+                    <div className="flex flex-wrap items-center justify-between gap-1 font-semibold text-slate-900">
+                      <span>
+                        {rm.seq_no}. {rm.title}
+                      </span>
+                      <span className="text-[10px] font-mono text-[#0F5132]">
+                        {rm.printed_pages} {rm.pdf_pages ? `⇄ ${rm.pdf_pages}` : ""} • {rm.duration_min} মি.
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-600">{rm.focus_bn || rm.focus_en}</p>
+                  </div>
+                ))}
+              </div>
+            </Card>
+          )}
+
+          {/* 3b. Chapter Flash Notes & Key Terms */}
           {activeChapter && activeChapter.flashNotes.length > 0 && (
             <Card className="space-y-2 bg-amber-50/50 border-amber-200">
               <h3 className="text-xs font-bold text-amber-950 uppercase tracking-wide">
-                💡 মূল ধারণা (Flash Notes)
+                💡 মূল ধারণা ও পরিভাষা (Flash Notes & Glossary)
               </h3>
               <ul className="space-y-1.5 text-xs text-slate-800 leading-relaxed">
                 {activeChapter.flashNotes.map((fn, idx) => (

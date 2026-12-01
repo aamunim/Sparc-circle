@@ -44,12 +44,50 @@ export interface WebSection {
   title: string;
 }
 
+export interface WebReadingMatrixRow {
+  seq_no: number;
+  session_no: number;
+  printed_pages: string;
+  pdf_pages: string;
+  duration_min: number;
+  title: string;
+  focus_en: string;
+  focus_bn: string;
+  activity: string;
+}
+
+export interface WebKeyTerm {
+  term: string;
+  meaning_en: string;
+  meaning_bn: string;
+  book_page: string;
+}
+
+export interface WebPracticalTask {
+  title_en?: string;
+  title_bn?: string;
+  category?: string;
+  submission_type?: string;
+  connected_output?: string;
+  instructions_en?: string;
+  instructions_bn?: string;
+  target_length?: string;
+  deadline_days?: number;
+  max_marks?: number;
+  grading_rubric?: string;
+  private_to_mentor?: boolean;
+  carries_forward_to?: string;
+}
+
 export interface WebChapter {
   id: string;
   bookId: string;
   chapterNo: number;
   title: string;
-  type: "standard" | "long";
+  titleEn?: string;
+  type: "standard" | "long" | "short";
+  printedPages?: string;
+  pdfPages?: string;
   totalPages: number;
   defaultReadingMinutes: number;
   audioSummaryUrl: string;
@@ -67,6 +105,10 @@ export interface WebChapter {
   fullTextContent: string;
   chapterPdfUrl: string;
   wordTimestamps: WordCue[];
+  readingMatrix?: WebReadingMatrixRow[];
+  slidePlan?: WebReadingMatrixRow[];
+  keyTerms?: WebKeyTerm[];
+  practicalTask?: WebPracticalTask;
 }
 
 export interface WebBook {
@@ -161,6 +203,7 @@ export interface WebProgress {
   writingSubmitted: boolean;
   writingContent: string;
   writingApproved: boolean;
+  submissionUrl?: string;
 }
 
 export interface WebHighlight {
@@ -448,7 +491,10 @@ function mapBooksAndChapters(
       bookId,
       chapterNo,
       title: String(ch.title || `অধ্যায় ${chapterNo}`),
-      type: ch.type === "long" ? "long" : "standard",
+      titleEn: String(ch.title_en ?? ""),
+      type: ch.type === "long" ? "long" : ch.type === "short" ? "short" : "standard",
+      printedPages: String(ch.printed_pages ?? ""),
+      pdfPages: String(ch.pdf_pages ?? ""),
       totalPages: Number(ch.total_pages ?? 25),
       defaultReadingMinutes: Number(ch.default_reading_minutes ?? 60),
       audioSummaryUrl: String(ch.audio_summary_url ?? ""),
@@ -469,6 +515,13 @@ function mapBooksAndChapters(
       fullTextContent: fullText,
       chapterPdfUrl: String(ch.chapter_pdf_url ?? ""),
       wordTimestamps,
+      readingMatrix: Array.isArray(ch.reading_matrix) ? (ch.reading_matrix as WebReadingMatrixRow[]) : [],
+      slidePlan: Array.isArray(ch.slide_plan) ? (ch.slide_plan as WebReadingMatrixRow[]) : [],
+      keyTerms: Array.isArray(ch.key_terms) ? (ch.key_terms as WebKeyTerm[]) : [],
+      practicalTask:
+        ch.practical_task && typeof ch.practical_task === "object"
+          ? (ch.practical_task as WebPracticalTask)
+          : {},
     });
   }
 
@@ -743,13 +796,14 @@ export async function loadFullWebWorkspace(myUid: string): Promise<WebWorkspaceS
     }
   });
 
-  const writingByProg: Record<string, { content: string; approved: boolean }> = {};
+  const writingByProg: Record<string, { content: string; approved: boolean; url: string }> = {};
   ((writingRes.data ?? []) as Record<string, unknown>[]).forEach((w) => {
     const pid = String(w.progress_id ?? "");
     if (pid) {
       writingByProg[pid] = {
         content: String(w.content ?? ""),
         approved: Boolean(w.supervisor_approved),
+        url: String(w.submission_url ?? ""),
       };
     }
   });
@@ -785,6 +839,7 @@ export async function loadFullWebWorkspace(myUid: string): Promise<WebWorkspaceS
       writingSubmitted: Boolean(p.writing_task_submitted),
       writingContent: wr?.content ?? "",
       writingApproved: wr?.approved ?? false,
+      submissionUrl: wr?.url ?? "",
     };
   });
 

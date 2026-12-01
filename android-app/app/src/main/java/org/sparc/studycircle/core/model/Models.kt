@@ -340,7 +340,9 @@ data class ChapterItem(
     val contentMode: String = "pdf",
     val fullTextContent: String = "",
     val chapterPdfUrl: String = "",
-    val wordTimestamps: List<WordTimestampCue> = emptyList()
+    val wordTimestamps: List<WordTimestampCue> = emptyList(),
+    val practicalRubric: String = "",
+    val practicalSubmissionType: String = ""
 )
 
 @Serializable
@@ -459,7 +461,8 @@ data class ChapterProgressState(
     val needsSupport: Boolean = false,
     val writingSubmitted: Boolean = false,
     val writingContent: String = "",
-    val writingSupervisorApproved: Boolean = false
+    val writingSupervisorApproved: Boolean = false,
+    val writingSubmissionUrl: String = ""
 )
 
 @Serializable

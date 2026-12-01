@@ -65,6 +65,7 @@ export default function WebPublishAndWallet({
 
   // Writing studio state
   const [draft, setDraft] = useState("");
+  const [submissionUrl, setSubmissionUrl] = useState("");
   const [writeLang, setWriteLang] = useState<"bn" | "en">("bn");
   const [aiBusy, setAiBusy] = useState(false);
   const [aiFeedback, setAiFeedback] = useState<AiCoachResponse | null>(null);
@@ -131,8 +132,9 @@ export default function WebPublishAndWallet({
     } else {
       setDraft("");
     }
+    setSubmissionUrl(currentProgress?.submissionUrl ?? "");
     setAiFeedback(null);
-  }, [draftStorageKey, currentProgress?.writingContent]);
+  }, [draftStorageKey, currentProgress?.writingContent, currentProgress?.submissionUrl]);
 
   const updateDraft = (next: string) => {
     setDraft(next);
@@ -190,8 +192,9 @@ export default function WebPublishAndWallet({
       notify("প্রথমে একটি স্টাডি সার্কেলে যুক্ত হোন।", "err");
       return;
     }
-    if (wordCount < 30) {
-      notify("জমা দেওয়ার আগে অনুগ্রহ করে পূর্ণাঙ্গ অনুচ্ছেদ লিখুন।", "err");
+    const hasLink = /^https?:\/\/.+/i.test(submissionUrl.trim());
+    if (wordCount < 15 && !hasLink) {
+      notify("জমা দেওয়ার আগে অনুগ্রহ করে গবেষণা অনুচ্ছেদ লিখুন অথবা বৈধ Google Drive লিংক দিন।", "err");
       return;
     }
     setSubmittingWriting(true);
@@ -201,9 +204,10 @@ export default function WebPublishAndWallet({
         p_chapter_no: activeChapter.chapterNo,
         p_content: draft.trim(),
         p_language: writeLang,
+        p_submission_url: submissionUrl.trim(),
       });
       if (error) throw error;
-      notify("🎉 আপনার গবেষণা খসড়া সফলভাবে মেন্টরের কাছে জমা হয়েছে!", "ok");
+      notify("🎉 আপনার গবেষণা / প্র্যাকটিক্যাল কাজ সফলভাবে মেন্টরের কাছে জমা হয়েছে!", "ok");
       onRefresh();
     } catch (er) {
       notify(friendlyError(er), "err");
@@ -414,18 +418,48 @@ export default function WebPublishAndWallet({
               </div>
 
               {activeChapter?.writingTaskPrompt && (
-                <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200 text-xs text-emerald-950 leading-relaxed">
-                  <strong>গবেষণা প্রম্পট:</strong> {activeChapter.writingTaskPrompt}
+                <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200 text-xs text-emerald-950 leading-relaxed space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <strong>গবেষণা / প্র্যাকটিক্যাল প্রম্পট:</strong>
+                    {activeChapter.practicalTask?.submission_type && (
+                      <Pill tone="amber">
+                        জমা মাধ্যম: {activeChapter.practicalTask.submission_type}
+                        {activeChapter.practicalTask.max_marks
+                          ? ` • ${activeChapter.practicalTask.max_marks} নম্বর`
+                          : ""}
+                      </Pill>
+                    )}
+                  </div>
+                  <p className="whitespace-pre-line">{activeChapter.writingTaskPrompt}</p>
+                  {activeChapter.practicalTask?.grading_rubric && (
+                    <p className="pt-1 border-t border-emerald-200/80 text-[11px] text-emerald-900">
+                      <strong>মূল্যায়ন রুব্রিক (Rubric):</strong> {activeChapter.practicalTask.grading_rubric}
+                    </p>
+                  )}
                 </div>
               )}
 
               <textarea
-                rows={15}
+                rows={13}
                 value={draft}
                 onChange={(e) => updateDraft(e.target.value)}
-                placeholder="ভূমিকা, মূল তাত্ত্বিক যুক্তি, বাস্তব উদাহরণ ও উপসংহারসহ আপনার ৫০০–৭০০ শব্দের একাডেমিক খসড়া এখানে লিখুন…"
+                placeholder="ভূমিকা, মূল তাত্ত্বিক যুক্তি, বাস্তব উদাহরণ ও উপসংহারসহ আপনার একাডেমিক খসড়া বা কাজের সারসংক্ষেপ এখানে লিখুন…"
                 className={`${inputCls} text-sm sm:text-base leading-relaxed font-sans`}
               />
+
+              {/* Multi-Subject Google Drive / Practical Link Box */}
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
+                <label className="text-xs font-bold text-slate-800 block">
+                  🔗 Google Drive / PDF / ভিডিও / অডিও লিংক (গণিত খাতা, ল্যাব ডেমো, স্পোকেন বা বড় PDF ফাইলের জন্য)
+                </label>
+                <input
+                  type="url"
+                  value={submissionUrl}
+                  onChange={(e) => setSubmissionUrl(e.target.value)}
+                  placeholder="https://drive.google.com/file/d/... (যে কেউ দেখতে পারে এমন ভিউ লিংক দিন)"
+                  className={inputCls}
+                />
+              </div>
 
               <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
                 <div className="flex items-center gap-3 text-xs">

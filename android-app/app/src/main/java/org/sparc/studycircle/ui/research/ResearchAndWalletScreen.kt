@@ -114,6 +114,9 @@ private fun AiWritingAndCoAuthorView(
         val cachedDraft = autosavePrefs.getString(draftPrefKey, "").orEmpty()
         mutableStateOf(serverDraft.ifBlank { cachedDraft })
     }
+    var submissionUrl by remember(draftPrefKey, progress?.writingSubmissionUrl) {
+        mutableStateOf(progress?.writingSubmissionUrl.orEmpty())
+    }
     var autoSavedLabel by remember(draftPrefKey) { mutableStateOf(false) }
     var showAiWarningDialog by remember { mutableStateOf(false) }
 
@@ -156,6 +159,14 @@ private fun AiWritingAndCoAuthorView(
                         Text(trContent(selectedChapter.title), style = MaterialTheme.typography.titleLarge, color = p.text)
                         if (selectedChapter.writingTaskPrompt.isNotBlank()) {
                             Text(trContent(selectedChapter.writingTaskPrompt), fontSize = 11.5.sp, color = p.muted)
+                        }
+                        if (selectedChapter.practicalRubric.isNotBlank()) {
+                            Text(
+                                tr("মূল্যায়ন রুব্রিক: ", "Rubric: ") + selectedChapter.practicalRubric,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = p.primary
+                            )
                         }
                     }
                     Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -249,6 +260,24 @@ private fun AiWritingAndCoAuthorView(
                     modifier = Modifier.fillMaxWidth()
                 )
 
+                OutlinedTextField(
+                    value = submissionUrl,
+                    onValueChange = { submissionUrl = it },
+                    singleLine = true,
+                    label = {
+                        Text(
+                            tr(
+                                "🔗 Google Drive / প্র্যাকটিক্যাল লিংক (ঐচ্ছিক / গণিত-ভিডিও-অডিওর জন্য)",
+                                "🔗 Google Drive / Practical Link (Optional / PDF-Video-Audio)"
+                            ),
+                            fontSize = 11.5.sp
+                        )
+                    },
+                    placeholder = { Text("https://drive.google.com/...", fontSize = 12.sp) },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
@@ -265,7 +294,7 @@ private fun AiWritingAndCoAuthorView(
                         onClick = {
                             autosavePrefs.edit().putString(draftPrefKey, draft).apply()
                             autoSavedLabel = true
-                            repository.submitWritingForHumanEvaluation(selectedChapter, draft)
+                            repository.submitWritingForHumanEvaluation(selectedChapter, draft, submissionUrl)
                         },
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = p.primary),
