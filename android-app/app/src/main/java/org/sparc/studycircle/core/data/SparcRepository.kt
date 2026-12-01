@@ -226,7 +226,10 @@ class SparcRepository(
             if (!silent) {
                 _state.update { it.copy(isSyncingLive = true) }
             }
-            val snapRes = supabaseClient.fetchLiveWorkspaceSnapshot(emptyList())
+            val snapRes = supabaseClient.fetchLiveWorkspaceSnapshot(
+                fallbackBooks = emptyList(),
+                preferredCircleId = _state.value.activeCircleId
+            )
             snapRes.onSuccess { snap ->
                 onPersistSnapshot(snap)
                 val currentSnapshotAlerts = mutableListOf<Triple<String, String, String>>()
@@ -1659,7 +1662,13 @@ class SparcRepository(
         answers: Map<String, String>,
         isReattempt: Boolean = false
     ) {
-        val circleId = _state.value.activeCircleId ?: _state.value.circles.firstOrNull()?.id.orEmpty()
+        val currentVal = _state.value
+        val circleId = currentVal.circles.find { it.id == currentVal.activeCircleId && it.bookId == chapter.bookId }?.id
+            ?: currentVal.circles.find { it.bookId == chapter.bookId && currentVal.currentUser.id in it.memberIds }?.id
+            ?: currentVal.circles.find { it.bookId == chapter.bookId }?.id
+            ?: currentVal.activeCircleId
+            ?: currentVal.circles.firstOrNull()?.id.orEmpty()
+
         var proceedRemote = true
         _state.update { s ->
             val existing = s.myChapterProgress[chapter.chapterNo] ?: ChapterProgressState(
@@ -1672,31 +1681,33 @@ class SparcRepository(
                 proceedRemote = false
                 return@update s.copy(
                     statusBannerMessage = if (s.appLanguage == "en") {
-                        "A single auto-scored reattempt is allowed 48 hours after first submission."
+                        "A single auto-scored reattempt is allowed."
                     } else {
-                        "প্রথম জমার ৪৮ ঘণ্টা পর শুধুমাত্র ১ বার অটো-স্কোরড অংশে রি-অ্যাটেম্পট করা যাবে।"
+                        "অটো-স্কোরড অংশে শুধুমাত্র ১ বার রি-অ্যাটেম্পট করা যাবে।"
                     }
                 )
             }
             val autoOutcome = SparcDomainEngine.gradeAutoQuestions(chapter.questions, answers)
-            val scaledAuto = (autoOutcome.autoScore * 11).coerceAtMost(25)
+            val exactAuto = autoOutcome.autoScore
             val baseUpdated = existing.copy(
-                stage = ProgressStage.EXERCISES_SUBMITTED,
+                stage = if (existing.stage == ProgressStage.LEARNING_VERIFIED) ProgressStage.LEARNING_VERIFIED else ProgressStage.EXERCISES_SUBMITTED,
                 submittedAnswers = answers,
-                firstAutoScore = existing.firstAutoScore ?: scaledAuto,
-                autoScore = scaledAuto,
+                firstAutoScore = existing.firstAutoScore ?: exactAuto,
+                autoScore = exactAuto,
+                hoursSinceFirstSubmission = if (isReattempt) existing.hoursSinceFirstSubmission else 48,
                 reattemptUsed = if (isReattempt) true else existing.reattemptUsed,
                 supervisorScore = existing.supervisorScore,
                 genuinenessPassed = autoOutcome.genuinenessPassed
             )
             val evaluated = SparcDomainEngine.evaluateProgressVerification(baseUpdated, chapter.type)
             s.copy(
+                activeCircleId = circleId.ifBlank { s.activeCircleId },
                 myChapterProgress = s.myChapterProgress + (chapter.chapterNo to evaluated),
                 memberStageByUserId = s.memberStageByUserId + (s.currentUser.id to evaluated.stage),
                 statusBannerMessage = if (s.appLanguage == "en") {
-                    "Exercises submitted! Answer Key & Self-Rating are now unlocked."
+                    if (isReattempt) "✓ Reattempt saved!" else "✓ Exercises submitted! Answer Key & Self-Rating unlocked."
                 } else {
-                    "অনুশীলনী লক হয়েছে! উত্তরপত্র (Answer Key) ও আত্মমূল্যায়ন (Self-Rating) আনলক হয়েছে।"
+                    if (isReattempt) "✓ পুনঃচেষ্টা সফলভাবে সংরক্ষিত হয়েছে!" else "✓ অনুশীলনী জমা হয়েছে! উত্তরপত্র (Answer Key) ও আত্মমূল্যায়ন আনলক হয়েছে।"
                 }
             )
         }
@@ -2385,15 +2396,38 @@ class SparcRepository(
                     val updatedChs = b.chapters.map { ch ->
                         if (ch.chapterNo != safeNo) ch else {
                             val nextNo = (ch.questions.maxOfOrNull { it.questionNo } ?: 0) + 1
+                            val mappedCategory = when (resolvedSec) {
+                                "A" -> "FILL_BLANK"
+                                "B" -> "ONE_WORD"
+                                "C" -> "MCQ"
+                                "D" -> "TRUE_FALSE"
+                                "E" -> "MATCHING"
+                                "F" -> "SHORT_ANSWER"
+                                "G" -> "COMPARE"
+                                "H" -> "SCENARIO"
+                                "I" -> "APPLICATION"
+                                "J" -> "CRITICAL_THINKING"
+                                else -> if (isAutoScored) "MCQ" else "SHORT_ANSWER"
+                            }
+                            val mappedMarks = when {
+                                resolvedSec == "E" -> 4
+                                isAutoScored -> 1
+                                else -> 3
+                            }
+                            val effectiveOpts = when {
+                                resolvedSec == "D" && cleanOpts.isEmpty() -> listOf("True", "False")
+                                isAutoScored -> cleanOpts
+                                else -> emptyList()
+                            }
                             val q = AssessmentQuestion(
                                 id = UUID.randomUUID().toString(),
                                 questionNo = nextNo,
                                 sectionCode = resolvedSec,
-                                categoryLabel = if (isAutoScored) "MCQ" else "SCENARIO",
+                                categoryLabel = mappedCategory,
                                 isAutoScored = isAutoScored,
-                                maxMarks = if (isAutoScored) 1 else 3,
+                                maxMarks = mappedMarks,
                                 promptBn = promptBn.trim(),
-                                options = if (isAutoScored) cleanOpts else emptyList(),
+                                options = effectiveOpts,
                                 lockedCorrectAnswer = if (isAutoScored) correctAnswer.trim() else null,
                                 explanationBn = explanationBn.trim(),
                                 supervisorModelPoints = if (!isAutoScored) cleanPts else emptyList()

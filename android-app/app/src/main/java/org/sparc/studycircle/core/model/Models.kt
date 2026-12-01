@@ -180,6 +180,7 @@ enum class ChapterType(
     val redFlagMarks: Int,
     val defaultSessions: Int
 ) {
+    SHORT(totalQuestions = 15, totalMarks = 30, passMarks = 18, redFlagMarks = 15, defaultSessions = 1),
     STANDARD(totalQuestions = 30, totalMarks = 52, passMarks = 32, redFlagMarks = 26, defaultSessions = 1),
     LONG(totalQuestions = 36, totalMarks = 61, passMarks = 37, redFlagMarks = 31, defaultSessions = 2)
 }
@@ -296,9 +297,14 @@ data class AssessmentQuestion(
     val isGenuinenessCheck: Boolean = false,
     val maxMarks: Int,
     val promptBn: String,
+    val promptEn: String = "",
+    val domain: String = "Theoretical",
+    val difficulty: String = "Moderate",
+    val bookPageRef: String = "",
     val options: List<String> = emptyList(),
     val lockedCorrectAnswer: String? = null,
     val explanationBn: String = "",
+    val explanationEn: String = "",
     val supervisorModelPoints: List<String> = emptyList()
 )
 
@@ -342,7 +348,9 @@ data class ChapterItem(
     val chapterPdfUrl: String = "",
     val wordTimestamps: List<WordTimestampCue> = emptyList(),
     val practicalRubric: String = "",
-    val practicalSubmissionType: String = ""
+    val practicalSubmissionType: String = "",
+    val totalMarks: Int = 52,
+    val passMarks: Int = 32
 )
 
 @Serializable
@@ -446,6 +454,7 @@ data class ChapterProgressState(
     val dailyTargetPages: Int = 4,
     val checkedSectionIds: Set<String> = emptySet(),
     val submittedAnswers: Map<String, String> = emptyMap(),
+    val awardedMarksByQuestion: Map<String, Int> = emptyMap(),
     val firstAutoScore: Int? = null,
     val autoScore: Int = 0,
     val hoursSinceFirstSubmission: Int = 0,

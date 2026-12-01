@@ -737,6 +737,95 @@ class SparcDomainEngineTest {
         assertEquals("text", ch1.contentMode)
         assertEquals(19, ch1.wordTimestamps.size)
     }
+
+    @Test
+    fun `template auto-grader scores fill-blank pipe synonyms, bilingual true-false, mcq letters, and partial-credit matching`() {
+        val questions = listOf(
+            AssessmentQuestion(
+                id = "q-fill",
+                questionNo = 3,
+                sectionCode = "A",
+                categoryLabel = "FILL_BLANK",
+                isAutoScored = true,
+                isGenuinenessCheck = true,
+                maxMarks = 1,
+                promptBn = "অন্য থিসিস দেখার সময় __________ বছরের বেশি পুরোনো নয় এমন থিসিস বেছে নিন।",
+                lockedCorrectAnswer = "3|three"
+            ),
+            AssessmentQuestion(
+                id = "q-one",
+                questionNo = 8,
+                sectionCode = "B",
+                categoryLabel = "ONE_WORD",
+                isAutoScored = true,
+                maxMarks = 1,
+                promptBn = "স্পষ্ট ধারাবাহিকতাহীন অনুচ্ছেদ বোঝাতে লেখক কোন শব্দ ব্যবহার করেন?",
+                lockedCorrectAnswer = "Microgarbling"
+            ),
+            AssessmentQuestion(
+                id = "q-mcq",
+                questionNo = 10,
+                sectionCode = "C",
+                categoryLabel = "MCQ",
+                isAutoScored = true,
+                maxMarks = 1,
+                promptBn = "বিশেষজ্ঞ ছাড়া আর কারা থিসিস পড়েন?",
+                options = listOf("The general public", "Journalists", "The project supervisors and the examiners", "Students"),
+                lockedCorrectAnswer = "C"
+            ),
+            AssessmentQuestion(
+                id = "q-tf",
+                questionNo = 16,
+                sectionCode = "D",
+                categoryLabel = "TRUE_FALSE",
+                isAutoScored = true,
+                maxMarks = 1,
+                promptBn = "সব থিসিস অনুসরণ করে এমন মানক কাঠামো আছে।",
+                options = listOf("True", "False"),
+                lockedCorrectAnswer = "False"
+            ),
+            AssessmentQuestion(
+                id = "q-match",
+                questionNo = 21,
+                sectionCode = "E",
+                categoryLabel = "MATCHING",
+                isAutoScored = true,
+                maxMarks = 4,
+                promptBn = "পরীক্ষকের প্রশ্নকে যাচাইয়ের বিষয়ের সঙ্গে মেলান।",
+                options = listOf("(a) international", "(b) whole", "(c) critical", "(d) methods"),
+                lockedCorrectAnswer = "1-c, 2-d, 3-a, 4-b"
+            )
+        )
+
+        // 3 out of 4 pairs right in matching -> 3 partial marks + 4 marks from A..D = 7 marks
+        val partialOutcome = SparcDomainEngine.gradeAutoQuestions(
+            questions = questions,
+            submittedAnswers = mapOf(
+                "q-fill" to "Three.",
+                "q-one" to "microgarbling",
+                "q-mcq" to "The project supervisors and the examiners",
+                "q-tf" to "মিথ্যা",
+                "q-match" to "1-c, 2-d, 3-a, 4-a"
+            )
+        )
+        assertEquals(7, partialOutcome.autoScore)
+        assertTrue(partialOutcome.genuinenessPassed)
+
+        // All 4 pairs right + Bengali digit '৩' on fill_blank = full 8 marks
+        val fullOutcome = SparcDomainEngine.gradeAutoQuestions(
+            questions = questions,
+            submittedAnswers = mapOf(
+                "q-fill" to "৩",
+                "q-one" to "Microgarbling",
+                "q-mcq" to "The project supervisors and the examiners",
+                "q-tf" to "False",
+                "q-match" to "4-b, 1-c, 3-a, 2-d"
+            )
+        )
+        assertEquals(8, fullOutcome.autoScore)
+        assertTrue(fullOutcome.genuinenessPassed)
+    }
 }
+
 
 

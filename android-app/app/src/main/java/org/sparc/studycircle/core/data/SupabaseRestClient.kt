@@ -365,7 +365,8 @@ class SupabaseRestClient(
     // Full Two-Way Live Snapshot Pull (All Tables, Views & Unlocked Answer Keys)
     // ------------------------------------------------------------------------
     suspend fun fetchLiveWorkspaceSnapshot(
-        fallbackBooks: List<BookItem>
+        fallbackBooks: List<BookItem>,
+        preferredCircleId: String? = null
     ): Result<LiveWorkspaceSnapshot> = withContext(Dispatchers.IO) {
         runCatching {
             check(hasAuthenticatedUser) { "Not signed into live Server" }
@@ -410,19 +411,31 @@ class SupabaseRestClient(
                 }
                 val modelPts = keyObj?.get("supervisor_model_points")?.jsonArray
                     ?.mapNotNull { it.jsonPrimitive.contentOrNull } ?: emptyList()
+                val rawCat = o["category"]?.jsonPrimitive?.contentOrNull?.lowercase() ?: "mcq"
+                val rawOpts = o["options"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull } ?: emptyList()
+                val effectiveOpts = if (rawCat == "true_false" && rawOpts.isEmpty()) {
+                    listOf("True", "False")
+                } else {
+                    rawOpts
+                }
 
                 chId to AssessmentQuestion(
                     id = qid,
                     questionNo = o["question_no"]?.jsonPrimitive?.intOrNull ?: 1,
                     sectionCode = o["section_code"]?.jsonPrimitive?.contentOrNull ?: "C",
-                    categoryLabel = o["category"]?.jsonPrimitive?.contentOrNull?.uppercase() ?: "MCQ",
+                    categoryLabel = rawCat.uppercase(),
                     isAutoScored = o["is_auto_scored"]?.jsonPrimitive?.booleanOrNull ?: true,
                     isGenuinenessCheck = o["is_genuineness_check"]?.jsonPrimitive?.booleanOrNull ?: false,
                     maxMarks = o["max_marks"]?.jsonPrimitive?.intOrNull ?: 1,
                     promptBn = o["prompt_bn"]?.jsonPrimitive?.contentOrNull ?: "",
-                    options = o["options"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull } ?: emptyList(),
+                    promptEn = o["prompt_en"]?.jsonPrimitive?.contentOrNull ?: "",
+                    domain = o["domain"]?.jsonPrimitive?.contentOrNull ?: "Theoretical",
+                    difficulty = o["difficulty"]?.jsonPrimitive?.contentOrNull ?: "Moderate",
+                    bookPageRef = o["book_page_ref"]?.jsonPrimitive?.contentOrNull ?: "",
+                    options = effectiveOpts,
                     lockedCorrectAnswer = correctAns,
                     explanationBn = keyObj?.get("explanation_bn")?.jsonPrimitive?.contentOrNull ?: "",
+                    explanationEn = keyObj?.get("explanation_en")?.jsonPrimitive?.contentOrNull ?: "",
                     supervisorModelPoints = modelPts
                 )
             }.groupBy({ it.first }, { it.second })
@@ -434,6 +447,11 @@ class SupabaseRestClient(
                 val bId = o["book_id"]?.jsonPrimitive?.content ?: ""
                 val chNo = o["chapter_no"]?.jsonPrimitive?.intOrNull ?: 1
                 val typeStr = o["type"]?.jsonPrimitive?.contentOrNull ?: "standard"
+                val chType = when (typeStr.lowercase()) {
+                    "long" -> ChapterType.LONG
+                    "short" -> ChapterType.SHORT
+                    else -> ChapterType.STANDARD
+                }
                 val parsedSections = o["sections"]?.jsonArray?.mapIndexed { idx, sEl ->
                     val so = sEl.jsonObject
                     ChapterSection(
@@ -464,12 +482,14 @@ class SupabaseRestClient(
                 val pracRubric = pracObj?.get("grading_rubric")?.jsonPrimitive?.contentOrNull ?: ""
                 val pracSubType = pracObj?.get("submission_type")?.jsonPrimitive?.contentOrNull ?: ""
 
+                val chQuestions = questionsByChapterId[chId].orEmpty().sortedBy { it.questionNo }
+
                 bId to ChapterItem(
                     id = chId,
                     bookId = bId,
                     chapterNo = chNo,
                     title = o["title"]?.jsonPrimitive?.contentOrNull ?: "Chapter $chNo",
-                    type = if (typeStr == "long") ChapterType.LONG else ChapterType.STANDARD,
+                    type = chType,
                     totalPages = o["total_pages"]?.jsonPrimitive?.intOrNull ?: 28,
                     defaultReadingMinutes = o["default_reading_minutes"]?.jsonPrimitive?.intOrNull ?: 120,
                     audioSummaryTitle = "বাংলা অডিও সামারি (অধ্যায় $chNo)",
@@ -478,7 +498,7 @@ class SupabaseRestClient(
                     flashNotes = liveFlashNotes,
                     sections = parsedSections,
                     learningOutcomes = outcomes,
-                    questions = questionsByChapterId[chId].orEmpty(),
+                    questions = chQuestions,
                     writingTaskPrompt = o["writing_task_prompt"]?.jsonPrimitive?.contentOrNull ?: "",
                     minWords = o["writing_min_words"]?.jsonPrimitive?.intOrNull ?: 500,
                     maxWords = o["writing_max_words"]?.jsonPrimitive?.intOrNull ?: 700,
@@ -487,14 +507,16 @@ class SupabaseRestClient(
                     chapterPdfUrl = o["chapter_pdf_url"]?.jsonPrimitive?.contentOrNull ?: "",
                     wordTimestamps = parsedWordCues,
                     practicalRubric = pracRubric,
-                    practicalSubmissionType = pracSubType
+                    practicalSubmissionType = pracSubType,
+                    totalMarks = o["total_marks"]?.jsonPrimitive?.intOrNull ?: chType.totalMarks,
+                    passMarks = o["pass_marks"]?.jsonPrimitive?.intOrNull ?: chType.passMarks
                 )
             }.groupBy({ it.first }, { it.second })
 
             val liveBooks = booksArr.mapNotNull { el ->
                 val o = el.jsonObject
                 val bId = o["id"]?.jsonPrimitive?.content ?: return@mapNotNull null
-                val chList = chaptersByBookId[bId].orEmpty()
+                val chList = chaptersByBookId[bId].orEmpty().sortedBy { it.chapterNo }
                 BookItem(
                     id = bId,
                     title = o["title"]?.jsonPrimitive?.contentOrNull ?: "Book",
@@ -511,6 +533,7 @@ class SupabaseRestClient(
                 )
             }
 
+            val bookById = liveBooks.associateBy { it.id }
             val bookTitleById = liveBooks.associate { it.id to it.title }
 
             // 3. Study Circles, Members, Circle Lead Votes & Mentor Assignments
@@ -584,8 +607,17 @@ class SupabaseRestClient(
                 )
             }
 
-            val myJoinedCircle = liveCircles.firstOrNull { myUid in it.memberIds } ?: liveCircles.firstOrNull()
-            val activeCircleId = myJoinedCircle?.id
+            // Respect preferredCircleId if valid; else prefer a joined circle whose book has exercises!
+            val mySelectedCircle = preferredCircleId?.let { pref -> liveCircles.find { it.id == pref } }
+                ?: liveCircles.firstOrNull { c ->
+                    myUid in c.memberIds && bookById[c.bookId]?.chapters?.any { it.questions.isNotEmpty() } == true
+                }
+                ?: liveCircles.firstOrNull { c ->
+                    bookById[c.bookId]?.chapters?.any { it.questions.isNotEmpty() } == true
+                }
+                ?: liveCircles.firstOrNull { myUid in it.memberIds }
+                ?: liveCircles.firstOrNull()
+            val activeCircleId = mySelectedCircle?.id
 
             // 4. Public Group Progress Stages + Detailed Progress (RLS returns own for Researcher, circle-wide for Mentor/Admin)
             val publicProgArr = if (activeCircleId != null) {
@@ -614,15 +646,34 @@ class SupabaseRestClient(
                 )
             }
             val visibleSubArr = bootArray("exercise_submissions") { getJsonArray("exercise_submissions?select=*") }
-            val answersByProgId = visibleSubArr.mapNotNull { el ->
+            data class SubEntry(val attempt: Int, val ans: String, val awarded: Int?)
+            val latestSubMap = mutableMapOf<Pair<String, String>, SubEntry>()
+            visibleSubArr.forEach { el ->
                 val o = el.jsonObject
-                val pid = o["progress_id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-                val qid = o["question_id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                val pid = o["progress_id"]?.jsonPrimitive?.contentOrNull ?: return@forEach
+                val qid = o["question_id"]?.jsonPrimitive?.contentOrNull ?: return@forEach
+                val att = o["attempt_no"]?.jsonPrimitive?.intOrNull ?: 1
                 val ans = o["answer_payload"]?.let { ap ->
                     if (ap is JsonPrimitive) ap.content else ap.toString()
                 } ?: ""
-                pid to (qid to ans)
-            }.groupBy({ it.first }, { it.second }).mapValues { (_, pairs) -> pairs.toMap() }
+                val awarded = o["awarded_marks"]?.let { am ->
+                    if (am is JsonNull) null else am.jsonPrimitive.intOrNull
+                }
+                val key = pid to qid
+                val prev = latestSubMap[key]
+                if (prev == null || prev.attempt <= att) {
+                    latestSubMap[key] = SubEntry(att, ans, awarded)
+                }
+            }
+            val answersByProgId = mutableMapOf<String, MutableMap<String, String>>()
+            val awardedByProgId = mutableMapOf<String, MutableMap<String, Int>>()
+            latestSubMap.forEach { (key, entry) ->
+                val (pid, qid) = key
+                answersByProgId.getOrPut(pid) { mutableMapOf() }[qid] = entry.ans
+                if (entry.awarded != null) {
+                    awardedByProgId.getOrPut(pid) { mutableMapOf() }[qid] = entry.awarded
+                }
+            }
 
             val allParsedProgress = visibleProgArr.mapNotNull { el ->
                 val o = el.jsonObject
@@ -630,6 +681,8 @@ class SupabaseRestClient(
                 val cid = o["circle_id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
                 val uid = o["user_id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
                 val chNo = o["chapter_no"]?.jsonPrimitive?.intOrNull ?: 1
+                val parsedStage = parseProgressStage(o["status"]?.jsonPrimitive?.contentOrNull)
+                val reattemptDone = o["reattempt_used"]?.jsonPrimitive?.booleanOrNull ?: false
                 val openScores = o["open_question_scores"]?.jsonObject?.entries?.mapNotNull { (k, v) ->
                     v.jsonPrimitive.intOrNull?.let { k to it }
                 }?.toMap() ?: emptyMap()
@@ -639,15 +692,17 @@ class SupabaseRestClient(
                     circleId = cid,
                     userId = uid,
                     chapterNo = chNo,
-                    stage = parseProgressStage(o["status"]?.jsonPrimitive?.contentOrNull),
+                    stage = parsedStage,
                     dateModifiedCount = o["date_modified_count"]?.jsonPrimitive?.intOrNull ?: 0,
                     targetDays = o["target_days"]?.jsonPrimitive?.intOrNull ?: 8,
                     dailyTargetPages = o["daily_target_pages"]?.jsonPrimitive?.doubleOrNull?.toInt() ?: 4,
                     checkedSectionIds = o["completed_sections"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }?.toSet() ?: emptySet(),
                     submittedAnswers = answersByProgId[pid] ?: emptyMap(),
+                    awardedMarksByQuestion = awardedByProgId[pid] ?: emptyMap(),
                     firstAutoScore = o["first_auto_score"]?.jsonPrimitive?.intOrNull,
                     autoScore = o["auto_score"]?.jsonPrimitive?.intOrNull ?: 0,
-                    reattemptUsed = o["reattempt_used"]?.jsonPrimitive?.booleanOrNull ?: false,
+                    hoursSinceFirstSubmission = if (!reattemptDone && parsedStage.step >= ProgressStage.EXERCISES_SUBMITTED.step) 48 else 0,
+                    reattemptUsed = reattemptDone,
                     supervisorScore = o["supervisor_score"]?.jsonPrimitive?.intOrNull,
                     openQuestionScores = openScores,
                     peerBuddyId = o["peer_buddy_id"]?.jsonPrimitive?.contentOrNull,

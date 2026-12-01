@@ -33,9 +33,14 @@ export interface WebQuestion {
   isGenuinenessCheck: boolean;
   maxMarks: number;
   promptBn: string;
+  promptEn?: string;
+  domain?: string;
+  difficulty?: string;
+  bookPageRef?: string;
   options: string[];
   correctAnswer: string | null;
   explanationBn: string;
+  explanationEn?: string;
   modelPoints: string[];
 }
 
@@ -195,6 +200,8 @@ export interface WebProgress {
   dailyTargetPages: number;
   completedSections: string[];
   submittedAnswers: Record<string, string>;
+  awardedMarksByQId?: Record<string, number | null>;
+  openQuestionScores?: Record<string, number>;
   autoScore: number;
   firstAutoScore: number | null;
   reattemptUsed: boolean;
@@ -709,19 +716,28 @@ function buildSnapshotFromRawTables(raw: RawBootstrapTables, myUid: string): Web
     const chapterId = String(q.chapter_id ?? "");
     if (!id || !chapterId) return;
     const keyRow = keysByQId[id];
+    const rawCat = String(q.category ?? "mcq").toLowerCase();
+    const rawOpts = asStringArray(q.options);
+    const effectiveOpts =
+      rawCat === "true_false" && rawOpts.length === 0 ? ["True", "False"] : rawOpts;
     (questionsByChId[chapterId] ??= []).push({
       id,
       chapterId,
       questionNo: Number(q.question_no ?? 1),
       sectionCode: String(q.section_code ?? "A"),
-      category: String(q.category ?? "mcq").toUpperCase(),
+      category: rawCat,
       isAutoScored: q.is_auto_scored !== false,
       isGenuinenessCheck: Boolean(q.is_genuineness_check),
       maxMarks: Number(q.max_marks ?? 1),
       promptBn: String(q.prompt_bn ?? ""),
-      options: asStringArray(q.options),
+      promptEn: String(q.prompt_en ?? ""),
+      domain: String(q.domain ?? "Theoretical"),
+      difficulty: String(q.difficulty ?? "Moderate"),
+      bookPageRef: String(q.book_page_ref ?? ""),
+      options: effectiveOpts,
       correctAnswer: keyRow && keyRow.correct_answer != null ? String(keyRow.correct_answer) : null,
       explanationBn: keyRow ? String(keyRow.explanation_bn ?? "") : "",
+      explanationEn: keyRow ? String(keyRow.explanation_en ?? "") : "",
       modelPoints: keyRow ? asStringArray(keyRow.supervisor_model_points) : [],
     });
   });
@@ -798,13 +814,30 @@ function buildSnapshotFromRawTables(raw: RawBootstrapTables, myUid: string): Web
     }
   });
 
-  const answersByProg: Record<string, Record<string, string>> = {};
+  const latestSubByProgQ: Record<string, { attempt: number; answer: string; awarded: number | null }> = {};
   raw.exercise_submissions.forEach((s) => {
     const pid = String(s.progress_id ?? "");
     const qid = String(s.question_id ?? "");
-    if (pid && qid) {
-      (answersByProg[pid] ??= {})[qid] = extractAnswerString(s.answer_payload);
+    if (!pid || !qid) return;
+    const att = Number(s.attempt_no ?? 1);
+    const key = `${pid}:${qid}`;
+    if (!latestSubByProgQ[key] || latestSubByProgQ[key].attempt <= att) {
+      latestSubByProgQ[key] = {
+        attempt: att,
+        answer: extractAnswerString(s.answer_payload),
+        awarded: s.awarded_marks != null ? Number(s.awarded_marks) : null,
+      };
     }
+  });
+
+  const answersByProg: Record<string, Record<string, string>> = {};
+  const awardedByProg: Record<string, Record<string, number | null>> = {};
+  Object.entries(latestSubByProgQ).forEach(([key, val]) => {
+    const sep = key.indexOf(":");
+    const pid = key.slice(0, sep);
+    const qid = key.slice(sep + 1);
+    (answersByProg[pid] ??= {})[qid] = val.answer;
+    (awardedByProg[pid] ??= {})[qid] = val.awarded;
   });
 
   const myProgress: WebProgress[] = raw.chapter_progress
@@ -812,6 +845,13 @@ function buildSnapshotFromRawTables(raw: RawBootstrapTables, myUid: string): Web
     .map((p) => {
       const id = String(p.id ?? "");
       const wr = writingByProg[id];
+      const openScores: Record<string, number> = {};
+      if (p.open_question_scores && typeof p.open_question_scores === "object") {
+        Object.entries(p.open_question_scores as Record<string, unknown>).forEach(([k, v]) => {
+          const n = Number(v);
+          if (!Number.isNaN(n)) openScores[k] = n;
+        });
+      }
       return {
         id,
         circleId: String(p.circle_id ?? ""),
@@ -823,6 +863,8 @@ function buildSnapshotFromRawTables(raw: RawBootstrapTables, myUid: string): Web
         dailyTargetPages: Number(p.daily_target_pages ?? 4),
         completedSections: asStringArray(p.completed_sections),
         submittedAnswers: answersByProg[id] ?? {},
+        awardedMarksByQId: awardedByProg[id] ?? {},
+        openQuestionScores: openScores,
         autoScore: Number(p.auto_score ?? 0),
         firstAutoScore: p.first_auto_score != null ? Number(p.first_auto_score) : null,
         reattemptUsed: Boolean(p.reattempt_used),

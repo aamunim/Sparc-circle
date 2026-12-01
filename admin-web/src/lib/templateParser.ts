@@ -36,7 +36,7 @@ const empty = (): ParsedTemplate => ({
   questions: [],
 });
 
-export const SAMPLE_TEMPLATE_BN = `# SPARC নির্ধারিত অনুশীলনী টেমপ্লেট (.txt / .md)
+export const SAMPLE_TEMPLATE_BN = `# SPARC নির্ধারিত ১০-ধরনের অনুশীলনী টেমপ্লেট (.txt / .md)
 CHAPTER_NO: 1
 CHAPTER_TITLE: অধ্যায় ১: গবেষণা প্রবন্ধের মূল কাঠামো ও সমস্যা নির্ণয়
 CHAPTER_TYPE: STANDARD
@@ -46,47 +46,95 @@ OUTCOME: গবেষণা সমস্যা ও উদ্দেশ্য স�
 WRITING_PROMPT: এই প্রবন্ধের আলোকে ৪০০–৬০০ শব্দে আপনার নির্বাচিত বিষয়ের Research Gap লিখুন।
 WORD_LIMIT: 400-600
 
+[FILL_BLANK | A]
+Q: সহজভাবে, থিসিস হলো একটি বর্ধিত __________।
+ANS: যুক্তি|argument
+EXP: থিসিস হলো প্রমাণভিত্তিক একটি বর্ধিত যুক্তি (Extended argument)।
+
+[ONE_WORD | B]
+Q: স্পষ্ট ধারাবাহিকতাহীন এলোমেলো অনুচ্ছেদ বোঝাতে লেখক কোন শব্দ ব্যবহার করেন?
+ANS: Microgarbling
+EXP: ধারাবাহিকতাহীন এলোমেলো লেখাকে Microgarbling বলা হয়।
+
 [MCQ | C]
 Q: একাডেমিক লিটারেচার রিভিউয়ের প্রধান উদ্দেশ্য কোনটি?
 OPT: শুধু বই ও প্রবন্ধের লম্বা তালিকা তৈরি করা
 OPT*: পূর্ববর্তী গবেষণার বিতর্ক বিশ্লেষণ করে Research Gap চিহ্নিত করা
 OPT: লেখকদের ব্যক্তিগত জীবনী আলোচনা করা
+OPT: কেবল সংজ্ঞা মুখস্থ করা
 EXP: Research Gap চিহ্নিত করাই নতুন গবেষণার যৌক্তিক ভিত্তি তৈরি করে।
 
-[OPEN | H]
-Q: এই প্রবন্ধের পদ্ধতির আলোকে আপনার বিভাগে একটি প্রাথমিক ফিল্ড পর্যবেক্ষণ কীভাবে পরিকল্পনা করবেন?
-POINT: ১ পয়েন্ট: গবেষণা ক্ষেত্র (Site) ও অংশগ্রহণকারী চিহ্নিত করা
-POINT: ১ পয়েন্ট: পর্যবেক্ষণ ও ফিল্ড নোট নেওয়ার নিয়ম উল্লেখ করা
-POINT: ১ পয়েন্ট: গবেষণার নৈতিক সম্মতি (Informed Consent) নিশ্চিত করা
-EXP: মেন্টর উপরের ৩টি পয়েন্টের ভিত্তিতে ০–৩ নম্বর দেবেন।`;
+[TRUE_FALSE | D]
+Q: সব থিসিস অনুসরণ করে এমন একটিই অভিন্ন ছক বা কাঠামো আছে।
+ANS: False
+EXP: মিথ্যা — বিষয় ও পদ্ধতি ভেদে প্রতিটি থিসিসের কাঠামো আলাদা হতে পারে।
 
-export const AI_GENERATOR_PROMPT_BN = `তুমি একজন বিশ্ববিদ্যালয়ের গবেষণা শিক্ষক। সংযুক্ত বই/প্রবন্ধের অধ্যায়টি পড়ে হুবহু নিচের SPARC Standard Exercise Template (.txt) ছকে বাংলায় ফ্ল্যাশ নোট, লার্নিং আউটকাম, রাইটিং প্রম্পট, ৫টি MCQ প্রশ্ন (সঠিক উত্তরে OPT*: চিহ্ন দাও) এবং ৩টি বিশ্লেষণী OPEN প্রশ্ন (প্রতিটিতে ৩টি করে POINT: রুব্রিক দাও) তৈরি করে দাও। অতিরিক্ত কোনো ভূমিকা বা ব্যাখ্যা না লিখে শুধু নিচের ছকটি দাও:
+[MATCHING | E]
+Q: বাম ও ডান কলাম মেলান: (1) সাহিত্য পর্যালোচনা (2) পদ্ধতি নির্বাচন (3) লেখার মান (4) মৌলিক অবদান
+OPT: (a) আন্তর্জাতিক পাঠকসমাজের উপযোগী ভাষা
+OPT: (b) সামগ্রিক গবেষণার নতুন সংযোজন
+OPT: (c) পূর্ববর্তী কাজের সমালোচনামূলক মূল্যায়ন
+OPT: (d) গবেষণার পরিধির সাথে সামঞ্জস্যপূর্ণ পদ্ধতি
+ANS: 1-c, 2-d, 3-a, 4-b
+EXP: প্রতিটি সঠিক জোড়ার জন্য ১ নম্বর (মোট ৪ নম্বর)।
+
+[SHORT_ANSWER | F]
+Q: থিসিসের সংজ্ঞা এবং কেন এর মূল উদ্দেশ্য পরীক্ষায় উত্তীর্ণ হওয়া তা ব্যাখ্যা করুন।
+POINT: বর্ধিত যুক্তি ও যাচাইযোগ্য প্রমাণের উল্লেখ
+POINT: মৌলিক অবদানের ধারণা ব্যাখ্যা
+POINT: পণ্ডিত সমাজে প্রবেশের যোগ্যতা যাচাই
+EXP: মানব মেন্টর উপরের ৩টি পয়েন্টের ভিত্তিতে ০–৩ নম্বর দেবেন।`;
+
+export const AI_GENERATOR_PROMPT_BN = `তুমি একজন বিশ্ববিদ্যালয়ের গবেষণা শিক্ষক। সংযুক্ত বই/প্রবন্ধের অধ্যায়টি পড়ে হুবহু নিচের SPARC Standard 10-Type Exercise Template (.txt) ছকে বাংলায় ফ্ল্যাশ নোট, লার্নিং আউটকাম, রাইটিং প্রম্পট, শূন্যস্থান পূরণ [FILL_BLANK | A], এক কথায় উত্তর [ONE_WORD | B], বহুনির্বাচনী [MCQ | C], সত্য/মিথ্যা [TRUE_FALSE | D], মিলকরণ [MATCHING | E] এবং বিশ্লেষণী প্রশ্ন [SHORT_ANSWER | F] / [COMPARE | G] / [SCENARIO | H] / [CRITICAL_THINKING | J] তৈরি করে দাও। অতিরিক্ত কোনো ভূমিকা না লিখে শুধু নিচের ছকটি দাও:
 
 CHAPTER_NO: 1
 CHAPTER_TITLE: অধ্যায় ১: [অধ্যায়ের শিরোনাম]
 CHAPTER_TYPE: STANDARD
 TOTAL_PAGES: 24
 FLASH_NOTE: [মূল ধারণা ১]
-FLASH_NOTE: [মূল ধারণা ২]
-FLASH_NOTE: [মূল ধারণা ৩]
 OUTCOME: [শিখনফল ১]
 OUTCOME: [শিখনফল ২]
 WRITING_PROMPT: [৪০০-৬০০ শব্দের একাডেমিক রাইটিং টাস্ক]
 WORD_LIMIT: 400-600
 
-[MCQ | A]
-Q: [প্রশ্ন ১]
+[FILL_BLANK | A]
+Q: [শূন্যস্থানে __________ রেখে বাক্য লিখুন]
+ANS: [সঠিক শব্দ|সমার্থক শব্দ]
+EXP: [সংক্ষিপ্ত ব্যাখ্যা]
+
+[ONE_WORD | B]
+Q: [এক কথায় উত্তর দেওয়ার প্রশ্ন]
+ANS: [সঠিক শব্দ]
+EXP: [সংক্ষিপ্ত ব্যাখ্যা]
+
+[MCQ | C]
+Q: [বহুনির্বাচনী প্রশ্ন]
 OPT: [ভুল অপশন]
 OPT*: [সঠিক অপশন]
 OPT: [ভুল অপশন]
+OPT: [ভুল অপশন]
 EXP: [সংক্ষিপ্ত ব্যাখ্যা]
 
-[OPEN | F]
-Q: [বিশ্লেষণধর্মী উন্মুক্ত প্রশ্ন ১]
-POINT: ১ পয়েন্ট: [রুব্রিক ১]
-POINT: ১ পয়েন্ট: [রুব্রিক ২]
-POINT: ১ পয়েন্ট: [রুব্রিক ৩]
-EXP: মানব মেন্টর উপরের ৩টি পয়েন্টের ভিত্তিতে ০–৩ নম্বর দেবেন।`;
+[TRUE_FALSE | D]
+Q: [সত্য/মিথ্যা বিবৃতি]
+ANS: True
+EXP: [সংক্ষিপ্ত ব্যাখ্যা]
+
+[MATCHING | E]
+Q: মেলান: (1) [আইটেম ১] (2) [আইটেম ২] (3) [আইটেম ৩] (4) [আইটেম ৪]
+OPT: (a) [বিকল্প a]
+OPT: (b) [বিকল্প b]
+OPT: (c) [বিকল্প c]
+OPT: (d) [বিকল্প d]
+ANS: 1-c, 2-d, 3-a, 4-b
+EXP: প্রতিটি সঠিক জোড়ার জন্য ১ নম্বর।
+
+[SCENARIO | H]
+Q: [বিশ্লেষণধর্মী কেস বা উন্মুক্ত প্রশ্ন]
+POINT: [মূল্যায়ন পয়েন্ট ১]
+POINT: [মূল্যায়ন পয়েন্ট ২]
+POINT: [মূল্যায়ন পয়েন্ট ৩]
+EXP: মেন্টর উপরের পয়েন্টের ভিত্তিতে ০–৩ নম্বর দেবেন।`;
 
 export function parseTemplate(raw: string): ParsedTemplate {
   const trimmed = raw.trim();
@@ -215,8 +263,31 @@ function parseText(raw: string): ParsedTemplate {
       flush();
       const parts = line.slice(1, -1).split("|").map((p) => p.trim());
       const kind = (parts[0] ?? "MCQ").toUpperCase();
-      auto = !["OPEN", "CREATIVE", "SCENARIO"].includes(kind);
-      sec = (parts[1] ?? (auto ? "C" : "H")).toUpperCase().slice(0, 1) || (auto ? "C" : "H");
+      const explicitSec = (parts[1] ?? "").toUpperCase().slice(0, 1);
+      auto =
+        !["OPEN", "CREATIVE", "SHORT_ANSWER", "SHORT", "COMPARE", "SCENARIO", "APPLICATION", "CRITICAL_THINKING", "CRITICAL"].includes(kind) &&
+        !(explicitSec >= "F" && explicitSec <= "J");
+      const defaultSec =
+        kind.includes("FILL")
+          ? "A"
+          : kind.includes("ONE")
+          ? "B"
+          : kind.includes("TRUE") || kind.includes("FALSE")
+          ? "D"
+          : kind.includes("MATCH")
+          ? "E"
+          : kind.includes("SHORT")
+          ? "F"
+          : kind.includes("COMPARE")
+          ? "G"
+          : kind.includes("APPLIC")
+          ? "I"
+          : kind.includes("CRITICAL")
+          ? "J"
+          : auto
+          ? "C"
+          : "H";
+      sec = /^[A-J]$/.test(explicitSec) ? explicitSec : defaultSec;
       continue;
     }
     const ci = line.indexOf(":");

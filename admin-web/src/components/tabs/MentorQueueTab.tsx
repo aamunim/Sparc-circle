@@ -31,9 +31,13 @@ interface ProgressRow {
 
 interface OpenAnswer {
   questionId: string;
+  questionNo: number;
   section: string;
+  category: string;
+  maxMarks: number;
   prompt: string;
   answer: string;
+  modelPoints: string[];
 }
 
 interface Writing {
@@ -131,10 +135,28 @@ export default function MentorQueueTab({ me, notify }: TabProps) {
           .select("progress_id,question_id,attempt_no,answer_payload")
           .in("progress_id", progressIds);
         const qIds = Array.from(new Set((subs ?? []).map((s) => s.question_id)));
-        const qMap: Record<string, { section_code: string; prompt_bn: string; is_auto_scored: boolean }> = {};
+        const qMap: Record<
+          string,
+          { question_no: number; section_code: string; category: string; max_marks: number; prompt_bn: string; is_auto_scored: boolean }
+        > = {};
+        const keyMap: Record<string, string[]> = {};
         if (qIds.length) {
-          const { data: qs } = await sb.from("chapter_questions").select("id,section_code,prompt_bn,is_auto_scored").in("id", qIds);
+          const [{ data: qs }, { data: aks }] = await Promise.all([
+            sb
+              .from("chapter_questions")
+              .select("id,question_no,section_code,category,max_marks,prompt_bn,is_auto_scored")
+              .in("id", qIds),
+            sb
+              .from("chapter_answer_keys")
+              .select("question_id,supervisor_model_points")
+              .in("question_id", qIds),
+          ]);
           (qs ?? []).forEach((q) => (qMap[q.id] = q));
+          (aks ?? []).forEach((ak) => {
+            if (Array.isArray(ak.supervisor_model_points)) {
+              keyMap[ak.question_id] = ak.supervisor_model_points.map(String);
+            }
+          });
         }
         // keep latest attempt per question; only open (F–J) questions
         const latest: Record<string, { attempt: number; ans: OpenAnswer; pid: string }> = {};
@@ -144,16 +166,25 @@ export default function MentorQueueTab({ me, notify }: TabProps) {
           const isOpen = q ? !q.is_auto_scored : false;
           if (!isOpen) return;
           const key = `${s.progress_id}:${s.question_id}`;
-          if (!latest[key] || latest[key].attempt < s.attempt_no) {
+          if (!latest[key] || latest[key].attempt <= s.attempt_no) {
             latest[key] = {
               attempt: s.attempt_no,
               pid: s.progress_id,
-              ans: { questionId: s.question_id, section, prompt: q?.prompt_bn ?? `প্রশ্ন ${section}`, answer: answerText(s.answer_payload) },
+              ans: {
+                questionId: s.question_id,
+                questionNo: q?.question_no ?? 1,
+                section,
+                category: q?.category ?? "short_answer",
+                maxMarks: Math.max(1, Number(q?.max_marks ?? 3)),
+                prompt: q?.prompt_bn ?? `প্রশ্ন ${section}`,
+                answer: answerText(s.answer_payload),
+                modelPoints: keyMap[s.question_id] ?? [],
+              },
             };
           }
         });
         Object.values(latest).forEach(({ pid, ans }) => (openAnswers[pid] ??= []).push(ans));
-        Object.values(openAnswers).forEach((list) => list.sort((a, b) => a.section.localeCompare(b.section)));
+        Object.values(openAnswers).forEach((list) => list.sort((a, b) => a.questionNo - b.questionNo));
 
         const { data: ws } = await sb
           .from("writing_submissions")
@@ -323,33 +354,54 @@ function EvaluationCard({
 
       <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 space-y-3">
         <div className="flex flex-wrap justify-between text-xs">
-          <span className="font-semibold text-slate-700">F–J উন্মুক্ত প্রশ্ন — প্রতিটিতে ০–৩ নম্বর দিন</span>
+          <span className="font-semibold text-slate-700">F–J উন্মুক্ত ও বিশ্লেষণী প্রশ্ন — প্রশ্ন অনুযায়ী নম্বর দিন</span>
           <span className="font-bold text-[#0F5132]">
             অটো {row.auto_score} + মেন্টর {supScore} = {total} / {maxMarks} (পাস {passMarks})
           </span>
         </div>
         {answers.length === 0 && <p className="text-xs text-slate-500">উন্মুক্ত প্রশ্নের উত্তর পাওয়া যায়নি (বা এখনো জমা হয়নি)।</p>}
-        {answers.map((a) => (
-          <div key={a.questionId} className="bg-white rounded-lg border border-slate-200 p-3 space-y-2">
-            <p className="text-xs font-semibold">
-              [{a.section}] {a.prompt}
-            </p>
-            <p className="text-sm italic text-slate-800 whitespace-pre-wrap">“{a.answer || "—"}”</p>
-            <div className="flex gap-1.5">
-              {[0, 1, 2, 3].map((m) => (
-                <button
-                  key={m}
-                  onClick={() => setScores((s) => ({ ...s, [a.questionId]: m }))}
-                  className={`w-8 h-8 rounded-lg text-sm font-bold border ${
-                    scores[a.questionId] === m ? "bg-[#0F5132] text-white border-[#0F5132]" : "bg-white border-slate-300 hover:bg-slate-100"
-                  }`}
-                >
-                  {m}
-                </button>
-              ))}
+        {answers.map((a) => {
+          const cap = Math.min(Math.max(a.maxMarks || 3, 1), 10);
+          const choices = Array.from({ length: cap + 1 }, (_, i) => i);
+          return (
+            <div key={a.questionId} className="bg-white rounded-lg border border-slate-200 p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-slate-900">
+                  প্রশ্ন {a.questionNo} [{a.section}] — {a.prompt}
+                </p>
+                <span className="text-[11px] font-bold text-slate-500 shrink-0">মান: {a.maxMarks}</span>
+              </div>
+              <p className="text-sm italic text-slate-800 whitespace-pre-wrap bg-slate-50 p-2.5 rounded-lg border border-slate-100">
+                “{a.answer || "—"}”
+              </p>
+              {a.modelPoints.length > 0 && (
+                <div className="p-2 rounded-lg bg-emerald-50/70 border border-emerald-200/80 text-[11px] text-emerald-950 space-y-0.5">
+                  <p className="font-bold">মডেল পয়েন্টস / আদর্শ মানদণ্ড:</p>
+                  <ul className="list-disc pl-4 space-y-0.5">
+                    {a.modelPoints.map((mp, idx) => (
+                      <li key={idx}>{mp}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              <div className="flex flex-wrap gap-1.5">
+                {choices.map((m) => (
+                  <button
+                    key={m}
+                    onClick={() => setScores((s) => ({ ...s, [a.questionId]: m }))}
+                    className={`px-2.5 h-8 rounded-lg text-xs font-bold border ${
+                      scores[a.questionId] === m
+                        ? "bg-[#0F5132] text-white border-[#0F5132]"
+                        : "bg-white border-slate-300 hover:bg-slate-100"
+                    }`}
+                  >
+                    {m}/{a.maxMarks}
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
 
       {writing && (

@@ -211,6 +211,30 @@ object SparcDomainEngine {
         val genuinenessPassed: Boolean
     )
 
+    private fun normToken(raw: String): String {
+        val asciiDigits = raw.map { ch ->
+            if (ch in '০'..'৯') ('0' + (ch - '০')) else ch
+        }.joinToString("")
+        return asciiDigits
+            .trim()
+            .trim('.', ',', ';', ':', '!', '?', '"', '\'', '(', ')', '[', ']', '{', '}')
+            .replace(Regex("\\s+"), " ")
+            .lowercase()
+    }
+
+    private fun normBool(raw: String): String = when (normToken(raw)) {
+        "true", "t", "yes", "1", "সত্য", "হ্যাঁ", "ঠিক", "সত্য true", "✓ সত্য true" -> "true"
+        "false", "f", "no", "0", "মিথ্যা", "না", "ভুল", "মিথ্যা false", "✗ মিথ্যা false" -> "false"
+        else -> normToken(raw)
+    }
+
+    private fun parsePairMap(raw: String): Map<String, String> {
+        val ascii = raw.map { ch -> if (ch in '০'..'৯') ('0' + (ch - '০')) else ch }.joinToString("")
+        return Regex("([0-9]+)\\s*[-:=–>.)]+\\s*([a-zA-Z])")
+            .findAll(ascii)
+            .associate { it.groupValues[1] to it.groupValues[2].lowercase() }
+    }
+
     fun gradeAutoQuestions(
         questions: List<AssessmentQuestion>,
         submittedAnswers: Map<String, String>
@@ -218,11 +242,42 @@ object SparcDomainEngine {
         var score = 0
         var genuinenessOk = true
         for (q in questions.filter { it.isAutoScored }) {
-            val given = submittedAnswers[q.id]?.trim()
-            val expected = q.lockedCorrectAnswer?.trim()
-            if (expected != null && given == expected) {
-                score += q.maxMarks
-            } else if (q.isGenuinenessCheck) {
+            val rawGiven = submittedAnswers[q.id]?.trim().orEmpty()
+            val expectedRaw = q.lockedCorrectAnswer?.trim()
+            var awarded = 0
+
+            if (expectedRaw != null && rawGiven.isNotBlank() && expectedRaw.isNotBlank()) {
+                val cat = q.categoryLabel.lowercase()
+                if (cat.contains("match")) {
+                    val expectedPairs = parsePairMap(expectedRaw)
+                    if (expectedPairs.isNotEmpty()) {
+                        val givenPairs = parsePairMap(rawGiven)
+                        val hits = expectedPairs.count { (k, v) -> givenPairs[k] == v }
+                        awarded = kotlin.math.round((hits.toDouble() / expectedPairs.size.toDouble()) * q.maxMarks.coerceAtLeast(1)).toInt()
+                    }
+                }
+                if (awarded == 0) {
+                    val normGiven = normToken(rawGiven)
+                    val matched = expectedRaw.split('|').any { tok ->
+                        val normTok = normToken(tok)
+                        if (normTok.isBlank()) return@any false
+                        if (normGiven == normTok) return@any true
+                        if (cat.contains("true") || cat.contains("false") || q.sectionCode.equals("D", true)) {
+                            if (normBool(rawGiven) == normBool(tok)) return@any true
+                        }
+                        if (normTok.length == 1 && normTok[0] in 'a'..'d') {
+                            val idx = normTok[0] - 'a'
+                            val optText = q.options.getOrNull(idx)
+                            if (optText != null && normGiven == normToken(optText)) return@any true
+                        }
+                        false
+                    }
+                    if (matched) awarded = q.maxMarks.coerceAtLeast(1)
+                }
+            }
+
+            score += awarded
+            if (awarded == 0 && q.isGenuinenessCheck) {
                 genuinenessOk = false
             }
         }
