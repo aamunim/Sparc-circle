@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import {
   friendlyError,
+  getServer,
   LATEST_APK_URL,
   type PortalMe,
 } from "@/lib/server";
@@ -25,6 +26,7 @@ import {
   DEFAULT_CUSTOMIZATION,
   loadFullWebWorkspace,
   loadGuestCatalog,
+  readCachedWebWorkspace,
   type AppLang,
   type ReaderPaper,
   type WebWorkspaceSnapshot,
@@ -113,6 +115,7 @@ export default function SparcStudentWebApp({
 
   const [snapshot, setSnapshot] = useState<WebWorkspaceSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
+  const [liveSocketReady, setLiveSocketReady] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
   const [selectedBookId, setSelectedBookId] = useState<string>("");
@@ -138,6 +141,19 @@ export default function SparcStudentWebApp({
     window.addEventListener("beforeinstallprompt", onPrompt);
     return () => window.removeEventListener("beforeinstallprompt", onPrompt);
   }, []);
+
+  // Instant 0ms Cache Hydration on App Open before network roundtrip completes
+  useEffect(() => {
+    if (isGuest || !me) return;
+    const cached = readCachedWebWorkspace(me.id);
+    if (cached) {
+      setSnapshot((prev) => prev ?? cached);
+      setSelectedBookId((prev) => prev || cached.books[0]?.id || "");
+      const myCircle =
+        cached.circles.find((c) => c.memberIds.includes(me.id)) ?? cached.circles[0] ?? null;
+      setActiveCircleId((prev) => prev || myCircle?.id || "");
+    }
+  }, [isGuest, me]);
 
   const handlePaperChange = (p: ReaderPaper) => {
     setPaper(p);
@@ -213,6 +229,42 @@ export default function SparcStudentWebApp({
     loadData();
   }, [loadData]);
 
+  // True Real-Time WebSocket Push + Tab Focus Auto-Sync
+  useEffect(() => {
+    const sb = getServer();
+    if (!sb || isGuest || !me) return;
+
+    let debounceTimer: number | null = null;
+    const triggerDebouncedSync = () => {
+      if (debounceTimer) window.clearTimeout(debounceTimer);
+      debounceTimer = window.setTimeout(() => {
+        loadData();
+      }, 450);
+    };
+
+    const channel = sb
+      .channel(`sparc-live-student-${me.id}`)
+      .on("postgres_changes", { event: "*", schema: "public" }, () => {
+        triggerDebouncedSync();
+      })
+      .subscribe((status) => {
+        setLiveSocketReady(status === "SUBSCRIBED");
+      });
+
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        triggerDebouncedSync();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+
+    return () => {
+      if (debounceTimer) window.clearTimeout(debounceTimer);
+      document.removeEventListener("visibilitychange", onVisibility);
+      sb.removeChannel(channel);
+    };
+  }, [isGuest, me, loadData]);
+
   const selectModule = (key: StudentModuleKey) => {
     if (isGuest && key !== "library") {
       onRequireSignIn();
@@ -242,8 +294,13 @@ export default function SparcStudentWebApp({
             <div>
               <div className="flex items-center gap-2">
                 <h1 className="text-base sm:text-lg font-bold tracking-tight">{cust.appTitle}</h1>
-                <span className="hidden sm:inline-block px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-950/60 text-amber-300 border border-amber-300/30">
-                  Web App
+                <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-950/60 text-amber-300 border border-amber-300/30">
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      liveSocketReady ? "bg-emerald-400 animate-pulse" : "bg-amber-300"
+                    }`}
+                  />
+                  {liveSocketReady ? "Live Sync" : "Web App"}
                 </span>
               </div>
               <p className="text-[11px] text-emerald-100 hidden sm:block">

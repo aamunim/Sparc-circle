@@ -30,7 +30,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.sparc.studycircle.core.data.SparcRepository
 import org.sparc.studycircle.core.model.AppCustomizationConfig
 import org.sparc.studycircle.core.model.SparcVisualTheme
@@ -43,9 +45,11 @@ import org.sparc.studycircle.ui.components.SparcSegmentedPills
 @Composable
 fun SparcAnimatedSplashScreen(
     appCustomization: AppCustomizationConfig = AppCustomizationConfig(),
+    isSyncReady: Boolean = true,
     onFinished: () -> Unit
 ) {
     val p = LocalSparcPalette.current
+    val currentSyncReady by rememberUpdatedState(isSyncReady)
     var startAnim by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
         targetValue = if (startAnim) 1f else 0.72f,
@@ -54,13 +58,18 @@ fun SparcAnimatedSplashScreen(
     )
     val alpha by animateFloatAsState(
         targetValue = if (startAnim) 1f else 0f,
-        animationSpec = tween(durationMillis = 550),
+        animationSpec = tween(durationMillis = 420),
         label = "splashAlpha"
     )
 
     LaunchedEffect(Unit) {
         startAnim = true
-        delay(1250L)
+        delay(650L)
+        if (!currentSyncReady) {
+            withTimeoutOrNull(2850L) {
+                snapshotFlow { currentSyncReady }.first { it }
+            }
+        }
         onFinished()
     }
 
@@ -117,6 +126,17 @@ fun SparcAnimatedSplashScreen(
                 color = Color.White,
                 strokeWidth = 2.5.dp,
                 modifier = Modifier.size(24.dp)
+            )
+            Text(
+                text = if (currentSyncReady) {
+                    tr("✓ লাইভ ডেটা প্রস্তুত", "✓ Live workspace ready")
+                } else {
+                    tr("⚡ সার্ভারের সাথে লাইভ ডেটা সিঙ্ক হচ্ছে…", "⚡ Syncing live data with server…")
+                },
+                color = Color.White.copy(alpha = 0.86f),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                textAlign = TextAlign.Center
             )
         }
     }

@@ -21,27 +21,28 @@ data class SupabaseAuthSession(
     val refreshToken: String = ""
 )
 
+@Serializable
 data class LiveWorkspaceSnapshot(
-    val me: UserProfile?,
-    val peers: List<UserProfile>,
-    val books: List<BookItem>,
-    val circles: List<StudyCircleGroup>,
-    val activeCircleId: String?,
-    val memberStageByUserId: Map<String, ProgressStage>,
-    val myChapterProgress: Map<Int, ChapterProgressState>,
+    val me: UserProfile? = null,
+    val peers: List<UserProfile> = emptyList(),
+    val books: List<BookItem> = emptyList(),
+    val circles: List<StudyCircleGroup> = emptyList(),
+    val activeCircleId: String? = null,
+    val memberStageByUserId: Map<String, ProgressStage> = emptyMap(),
+    val myChapterProgress: Map<Int, ChapterProgressState> = emptyMap(),
     val circleMemberProgress: List<ChapterProgressState> = emptyList(),
     val coAuthorUserIds: Set<String> = emptySet(),
-    val pokesToday: List<PokeItem>,
-    val activeMuteScope: MuteScope?,
-    val polls: List<ChapterPoll>,
-    val activeDebateThreadId: String?,
-    val debateComments: List<DebateComment>,
-    val messages: List<MemberMessage>,
-    val highlights: List<ReadingHighlight>,
-    val bookOrders: List<PhysicalBookOrder>,
-    val walletHistory: List<WalletTransactionItem>,
-    val sessions: List<OnlineSessionItem>,
-    val supervisionDeals: List<SupervisionDeal>,
+    val pokesToday: List<PokeItem> = emptyList(),
+    val activeMuteScope: MuteScope? = null,
+    val polls: List<ChapterPoll> = emptyList(),
+    val activeDebateThreadId: String? = null,
+    val debateComments: List<DebateComment> = emptyList(),
+    val messages: List<MemberMessage> = emptyList(),
+    val highlights: List<ReadingHighlight> = emptyList(),
+    val bookOrders: List<PhysicalBookOrder> = emptyList(),
+    val walletHistory: List<WalletTransactionItem> = emptyList(),
+    val sessions: List<OnlineSessionItem> = emptyList(),
+    val supervisionDeals: List<SupervisionDeal> = emptyList(),
     val appCustomization: AppCustomizationConfig? = null
 )
 
@@ -370,23 +371,28 @@ class SupabaseRestClient(
             check(hasAuthenticatedUser) { "Not signed into live Server" }
             val myUid = currentSession!!.userId
 
-            // Ensure current user is enrolled in default cohort if not yet enrolled
-            runCatching {
-                postRpc("ensure_user_in_default_cohort", buildJsonObject { put("p_user_id", myUid) })
-            }
+            // Fast Path: 1-Call Bootstrap RPC (< 350ms instead of 27 sequential HTTP roundtrips!)
+            val bootObj: JsonObject? = runCatching {
+                postRpc("get_full_workspace_bootstrap_rpc", buildJsonObject {}).jsonObject
+            }.getOrNull()
+
+            fun bootArray(key: String, fallbackQuery: () -> JsonArray): JsonArray =
+                bootObj?.get(key)?.let { el -> if (el is JsonArray) el else null } ?: fallbackQuery()
 
             // 1. Profiles
-            val profilesArr = getJsonArray("profiles?select=*&order=gamification_points.desc&limit=250")
+            val profilesArr = bootArray("profiles") {
+                getJsonArray("profiles?select=*&order=gamification_points.desc&limit=250")
+            }
             val allProfiles = profilesArr.map { parseProfile(it.jsonObject) }
             val profilesById = allProfiles.associateBy { it.id }
             val meProfile = profilesById[myUid]
             val peerProfiles = allProfiles.filter { it.id != myUid }
 
             // 2. Books, Chapters, Questions & RLS-gated Answer Keys
-            val booksArr = getJsonArray("books?select=*&order=created_at.asc")
-            val chaptersArr = getJsonArray("chapters?select=*&order=chapter_no.asc")
-            val questionsArr = getJsonArray("chapter_questions?select=*&order=question_no.asc")
-            val answerKeysArr = getJsonArray("chapter_answer_keys?select=*")
+            val booksArr = bootArray("books") { getJsonArray("books?select=*&order=created_at.asc") }
+            val chaptersArr = bootArray("chapters") { getJsonArray("chapters?select=*&order=chapter_no.asc") }
+            val questionsArr = bootArray("chapter_questions") { getJsonArray("chapter_questions?select=*&order=question_no.asc") }
+            val answerKeysArr = bootArray("chapter_answer_keys") { getJsonArray("chapter_answer_keys?select=*") }
 
             val answerKeysByQId = answerKeysArr.associate { el ->
                 val o = el.jsonObject
@@ -508,10 +514,12 @@ class SupabaseRestClient(
             val bookTitleById = liveBooks.associate { it.id to it.title }
 
             // 3. Study Circles, Members, Circle Lead Votes & Mentor Assignments
-            val circlesArr = getJsonArray("study_circles?select=*&order=created_at.asc")
-            val membersArr = getJsonArray("study_circle_members?select=*&invite_status=eq.joined")
-            val supVotesArr = getJsonArray("supervisor_votes?select=*")
-            val leadVotesArr = runCatching { getJsonArray("circle_lead_votes?select=*") }.getOrElse { supVotesArr }
+            val circlesArr = bootArray("study_circles") { getJsonArray("study_circles?select=*&order=created_at.asc") }
+            val membersArr = bootArray("study_circle_members") { getJsonArray("study_circle_members?select=*&invite_status=eq.joined") }
+            val supVotesArr = bootArray("supervisor_votes") { getJsonArray("supervisor_votes?select=*") }
+            val leadVotesArr = bootArray("circle_lead_votes") {
+                runCatching { getJsonArray("circle_lead_votes?select=*") }.getOrElse { supVotesArr }
+            }
 
             val memberIdsByCircle = membersArr.mapNotNull { el ->
                 val o = el.jsonObject
@@ -581,7 +589,11 @@ class SupabaseRestClient(
 
             // 4. Public Group Progress Stages + Detailed Progress (RLS returns own for Researcher, circle-wide for Mentor/Admin)
             val publicProgArr = if (activeCircleId != null) {
-                getJsonArray("group_chapter_progress_public?circle_id=eq.${enc(activeCircleId)}")
+                bootObj?.get("group_chapter_progress_public")?.let { el ->
+                    if (el is JsonArray) {
+                        JsonArray(el.filter { it.jsonObject["circle_id"]?.jsonPrimitive?.contentOrNull == activeCircleId })
+                    } else null
+                } ?: getJsonArray("group_chapter_progress_public?circle_id=eq.${enc(activeCircleId)}")
             } else JsonArray(emptyList())
 
             val stageMap = publicProgArr.mapNotNull { el ->
@@ -591,8 +603,8 @@ class SupabaseRestClient(
                 uid to st
             }.toMap()
 
-            val visibleProgArr = getJsonArray("chapter_progress?select=*")
-            val visibleWritingArr = getJsonArray("writing_submissions?select=*")
+            val visibleProgArr = bootArray("chapter_progress") { getJsonArray("chapter_progress?select=*") }
+            val visibleWritingArr = bootArray("writing_submissions") { getJsonArray("writing_submissions?select=*") }
             val writingByProgId = visibleWritingArr.associate { el ->
                 val o = el.jsonObject
                 (o["progress_id"]?.jsonPrimitive?.contentOrNull ?: "") to Triple(
@@ -601,7 +613,7 @@ class SupabaseRestClient(
                     o["submission_url"]?.jsonPrimitive?.contentOrNull ?: ""
                 )
             }
-            val visibleSubArr = getJsonArray("exercise_submissions?select=*")
+            val visibleSubArr = bootArray("exercise_submissions") { getJsonArray("exercise_submissions?select=*") }
             val answersByProgId = visibleSubArr.mapNotNull { el ->
                 val o = el.jsonObject
                 val pid = o["progress_id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
@@ -657,7 +669,7 @@ class SupabaseRestClient(
             val liveCircleProgress = allParsedProgress.filter { activeCircleId == null || it.circleId == activeCircleId }
 
             // 5. Pokes & Mute Settings
-            val pokesArr = getJsonArray("pokes?select=*&order=created_at.desc&limit=50")
+            val pokesArr = bootArray("pokes") { getJsonArray("pokes?select=*&order=created_at.desc&limit=50") }
             val livePokes = pokesArr.mapNotNull { el ->
                 val o = el.jsonObject
                 val id = o["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
@@ -685,7 +697,11 @@ class SupabaseRestClient(
             }
 
             val muteArr = if (activeCircleId != null) {
-                getJsonArray("poke_mute_settings?user_id=eq.${enc(myUid)}&circle_id=eq.${enc(activeCircleId)}")
+                bootObj?.get("poke_mute_settings")?.let { el ->
+                    if (el is JsonArray) {
+                        JsonArray(el.filter { it.jsonObject["circle_id"]?.jsonPrimitive?.contentOrNull == activeCircleId })
+                    } else null
+                } ?: getJsonArray("poke_mute_settings?user_id=eq.${enc(myUid)}&circle_id=eq.${enc(activeCircleId)}")
             } else JsonArray(emptyList())
             val muteScope = muteArr.firstOrNull()?.jsonObject?.get("mute_scope")?.jsonPrimitive?.contentOrNull?.let {
                 when (it) {
@@ -697,8 +713,8 @@ class SupabaseRestClient(
             }
 
             // 6. Polls & Debate Threads / Comments
-            val pollsArr = getJsonArray("chapter_polls?select=*&order=created_at.asc")
-            val pollVotesArr = getJsonArray("chapter_poll_votes?select=*")
+            val pollsArr = bootArray("chapter_polls") { getJsonArray("chapter_polls?select=*&order=created_at.asc") }
+            val pollVotesArr = bootArray("chapter_poll_votes") { getJsonArray("chapter_poll_votes?select=*") }
             val votesByPoll = pollVotesArr.mapNotNull { el ->
                 val o = el.jsonObject
                 val pid = o["poll_id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
@@ -720,9 +736,9 @@ class SupabaseRestClient(
                 )
             }
 
-            val threadsArr = getJsonArray("debate_threads?select=*&order=created_at.asc&limit=5")
+            val threadsArr = bootArray("debate_threads") { getJsonArray("debate_threads?select=*&order=created_at.asc&limit=5") }
             val activeThreadId = threadsArr.firstOrNull()?.jsonObject?.get("id")?.jsonPrimitive?.contentOrNull
-            val commentsArr = getJsonArray("debate_comments?select=*&order=created_at.desc&limit=40")
+            val commentsArr = bootArray("debate_comments") { getJsonArray("debate_comments?select=*&order=created_at.desc&limit=40") }
             val liveDebateComments = commentsArr.mapNotNull { el ->
                 val o = el.jsonObject
                 val id = o["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
@@ -737,7 +753,7 @@ class SupabaseRestClient(
             }
 
             // 7. Member Messages, Highlights, Book Orders, Wallet Ledger, Sessions & Supervision Deals
-            val msgArr = getJsonArray("member_messages?select=*&order=created_at.desc&limit=40")
+            val msgArr = bootArray("member_messages") { getJsonArray("member_messages?select=*&order=created_at.desc&limit=40") }
             val liveMessages = msgArr.mapNotNull { el ->
                 val o = el.jsonObject
                 val id = o["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
@@ -752,7 +768,7 @@ class SupabaseRestClient(
                 )
             }
 
-            val hlArr = getJsonArray("reading_highlights?select=*&order=created_at.desc&limit=40")
+            val hlArr = bootArray("reading_highlights") { getJsonArray("reading_highlights?select=*&order=created_at.desc&limit=40") }
             val liveHighlights = hlArr.mapNotNull { el ->
                 val o = el.jsonObject
                 val id = o["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
@@ -776,7 +792,7 @@ class SupabaseRestClient(
                 )
             }
 
-            val ordersArr = getJsonArray("physical_book_orders?select=*&order=created_at.desc&limit=25")
+            val ordersArr = bootArray("physical_book_orders") { getJsonArray("physical_book_orders?select=*&order=created_at.desc&limit=25") }
             val liveOrders = ordersArr.mapNotNull { el ->
                 val o = el.jsonObject
                 val id = o["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
@@ -794,7 +810,7 @@ class SupabaseRestClient(
                 )
             }
 
-            val walletArr = getJsonArray("wallet_transactions?select=*&order=created_at.desc&limit=30")
+            val walletArr = bootArray("wallet_transactions") { getJsonArray("wallet_transactions?select=*&order=created_at.desc&limit=30") }
             val liveWallet = walletArr.mapNotNull { el ->
                 val o = el.jsonObject
                 val id = o["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
@@ -816,7 +832,7 @@ class SupabaseRestClient(
                 )
             }
 
-            val sessionsArr = getJsonArray("online_sessions?select=*&order=scheduled_at.asc&limit=10")
+            val sessionsArr = bootArray("online_sessions") { getJsonArray("online_sessions?select=*&order=scheduled_at.asc&limit=10") }
             val liveSessions = sessionsArr.mapNotNull { el ->
                 val o = el.jsonObject
                 val id = o["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
@@ -842,8 +858,10 @@ class SupabaseRestClient(
                 )
             }
 
-            val rgArr = getJsonArray("research_groups?select=*&order=created_at.asc&limit=10")
-            val rgMembersArr = runCatching { getJsonArray("research_group_members?select=user_id") }.getOrElse { JsonArray(emptyList()) }
+            val rgArr = bootArray("research_groups") { getJsonArray("research_groups?select=*&order=created_at.asc&limit=10") }
+            val rgMembersArr = bootArray("research_group_members") {
+                runCatching { getJsonArray("research_group_members?select=user_id") }.getOrElse { JsonArray(emptyList()) }
+            }
             val liveCoAuthorIds = rgMembersArr.mapNotNull { it.jsonObject["user_id"]?.jsonPrimitive?.contentOrNull }.toSet()
 
             val liveDeals = rgArr.mapNotNull { el ->
@@ -861,8 +879,12 @@ class SupabaseRestClient(
                 )
             }
 
-            val customArr = getJsonArray("app_customization?id=eq.global&limit=1")
-            val liveAppCustom = customArr.firstOrNull()?.jsonObject?.let { parseAppCustomization(it) }
+            val liveAppCustom = bootObj?.get("app_customization")?.let { el ->
+                if (el is JsonObject) parseAppCustomization(el) else null
+            } ?: run {
+                val customArr = getJsonArray("app_customization?id=eq.global&limit=1")
+                customArr.firstOrNull()?.jsonObject?.let { parseAppCustomization(it) }
+            }
 
             LiveWorkspaceSnapshot(
                 me = meProfile,

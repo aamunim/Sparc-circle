@@ -77,6 +77,8 @@ export default function SparcAdminPortal({
   const [workspace, setWorkspace] = useState<"student" | "admin">(initialWorkspace);
   const [guestPreview, setGuestPreview] = useState(false);
   const [activeTab, setActiveTab] = useState<TabKey>("overview");
+  const [liveRefreshTick, setLiveRefreshTick] = useState(0);
+  const [liveConnected, setLiveConnected] = useState(false);
   const [toast, setToast] = useState<{ msg: string; tone: "ok" | "err" } | null>(null);
 
   const notify = useCallback((msg: string, tone: "ok" | "err" = "ok") => {
@@ -123,6 +125,36 @@ export default function SparcAdminPortal({
       }
     });
   }, [session]);
+
+  // Real-time WebSocket listener for Admin & Mentor Portal live queues
+  useEffect(() => {
+    if (!session || !me || me.access === "none" || workspace !== "admin") {
+      setLiveConnected(false);
+      return;
+    }
+    const sb = getServer();
+    if (!sb) return;
+    let debounceTimer: number | null = null;
+    const bump = () => {
+      if (debounceTimer) window.clearTimeout(debounceTimer);
+      debounceTimer = window.setTimeout(() => {
+        setLiveRefreshTick((t) => t + 1);
+      }, 800);
+    };
+    const channel = sb
+      .channel(`sparc-live-admin-${me.id}`)
+      .on("postgres_changes", { event: "*", schema: "public" }, () => {
+        bump();
+      })
+      .subscribe((status) => {
+        setLiveConnected(status === "SUBSCRIBED");
+      });
+    return () => {
+      if (debounceTimer) window.clearTimeout(debounceTimer);
+      setLiveConnected(false);
+      void sb.removeChannel(channel);
+    };
+  }, [session, me, workspace]);
 
   const signOut = async () => {
     await getServer()?.auth.signOut();
@@ -223,8 +255,9 @@ export default function SparcAdminPortal({
               <ShieldCheck className="w-6 h-6 text-amber-300" />
               <h1 className="text-lg font-bold tracking-tight">SPARC Study Circle — অ্যাডমিন ও মেন্টর পোর্টাল</h1>
             </div>
-            <p className="text-[11px] text-emerald-100 mt-0.5">
-              🟢 লাইভ সার্ভারে সংযুক্ত • {me.name} • {ACCESS_LABELS[me.access]}
+            <p className="text-[11px] text-emerald-100 mt-0.5 flex items-center gap-1.5">
+              <span className={`inline-block w-2 h-2 rounded-full ${liveConnected ? "bg-emerald-300 animate-pulse" : "bg-amber-300"}`} />
+              {liveConnected ? "লাইভ রিয়েল-টাইম সিঙ্ক সক্রিয়" : "সার্ভারে সংযুক্ত"} • {me.name} • {ACCESS_LABELS[me.access]}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -275,12 +308,12 @@ export default function SparcAdminPortal({
       {toastBanner}
 
       <main className="max-w-7xl mx-auto w-full px-4 py-6 flex-1">
-        {current === "overview" && <OverviewTab {...tabProps} />}
-        {current === "grading" && <MentorQueueTab {...tabProps} />}
-        {current === "circles" && <CirclesTab {...tabProps} />}
+        {current === "overview" && <OverviewTab key={`overview-${liveRefreshTick}`} {...tabProps} />}
+        {current === "grading" && <MentorQueueTab key={`grading-${liveRefreshTick}`} {...tabProps} />}
+        {current === "circles" && <CirclesTab key={`circles-${liveRefreshTick}`} {...tabProps} />}
         {current === "users" && <UsersTab {...tabProps} />}
         {current === "library" && <LibraryTab {...tabProps} />}
-        {current === "wallet_orders" && <WalletOrdersTab {...tabProps} />}
+        {current === "wallet_orders" && <WalletOrdersTab key={`wallet-${liveRefreshTick}`} {...tabProps} />}
         {current === "brand" && <BrandTab {...tabProps} />}
         {current === "api_vault" && <ApiVaultTab {...tabProps} />}
       </main>

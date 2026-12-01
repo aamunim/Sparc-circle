@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import org.sparc.studycircle.core.data.LiveWorkspaceSnapshot
 import org.sparc.studycircle.core.data.SparcRepository
 import org.sparc.studycircle.core.data.SupabaseAuthSession
 import org.sparc.studycircle.core.media.SparcNotificationHelper
@@ -11,10 +12,14 @@ import org.sparc.studycircle.core.model.ApiKeyVaultConfig
 import org.sparc.studycircle.core.model.AppCustomizationConfig
 import org.sparc.studycircle.core.model.SparcVisualTheme
 import org.sparc.studycircle.core.model.UserUiCustomization
+import java.io.File
+import java.util.concurrent.Executors
 
 class SparcApp : Application() {
     lateinit var repository: SparcRepository
         private set
+
+    private val cacheIoExecutor = Executors.newSingleThreadExecutor()
 
     override fun onCreate() {
         super.onCreate()
@@ -51,6 +56,13 @@ class SparcApp : Application() {
             runCatching { json.decodeFromString<UserUiCustomization>(it) }.getOrNull()
         } ?: UserUiCustomization()
 
+        val snapshotCacheFile = File(filesDir, "sparc_workspace_cache_v2.json")
+        val initialCachedSnapshot = if (isAuthenticated && snapshotCacheFile.exists()) {
+            runCatching { json.decodeFromString<LiveWorkspaceSnapshot>(snapshotCacheFile.readText()) }.getOrNull()
+        } else {
+            null
+        }
+
         repository = SparcRepository(
             initialTheme = initialTheme,
             initialAuthenticated = isAuthenticated,
@@ -61,6 +73,7 @@ class SparcApp : Application() {
             initialSession = initialSession,
             initialAppCustomization = initialAppCustom,
             initialUiCustomization = initialUiCustom,
+            initialCachedSnapshot = initialCachedSnapshot,
             onPersistTheme = { chosen ->
                 prefs.edit().putString("visual_theme", chosen.name).apply()
             },
@@ -91,6 +104,17 @@ class SparcApp : Application() {
             },
             onPersistUiCustomization = { uiCfg ->
                 prefs.edit().putString("user_ui_customization", json.encodeToString(uiCfg)).apply()
+            },
+            onPersistSnapshot = { snap ->
+                cacheIoExecutor.execute {
+                    runCatching {
+                        if (snap == null) {
+                            if (snapshotCacheFile.exists()) snapshotCacheFile.delete()
+                        } else {
+                            snapshotCacheFile.writeText(json.encodeToString(snap))
+                        }
+                    }
+                }
             },
             onSystemAlert = { title, body ->
                 val enforceQuiet = runCatching { repository.state.value.uiCustomization.quietHoursEnabled }.getOrDefault(true)

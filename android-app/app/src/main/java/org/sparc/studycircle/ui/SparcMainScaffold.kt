@@ -74,12 +74,12 @@ fun SparcMainScaffold(repository: SparcRepository) {
     var fullScreenOverlay by remember { mutableStateOf<(@Composable () -> Unit)?>(null) }
     var announcementDismissedLocally by remember { mutableStateOf(false) }
 
-    // Continuous Live Multi-User Supabase Sync (every 12s while authenticated)
-    LaunchedEffect(state.isAuthenticated, state.isSupabaseConnected) {
+    // Safety heartbeat sync (WebSocket handles sub-second real-time updates; 45s safety check)
+    LaunchedEffect(state.isAuthenticated, state.isSupabaseConnected, state.isRealtimeConnected) {
         if (state.isAuthenticated && state.isSupabaseConnected) {
             while (true) {
+                delay(if (state.isRealtimeConnected) 45_000L else 15_000L)
                 repository.syncFromSupabaseNow(silent = true)
-                delay(12_000L)
             }
         }
     }
@@ -124,8 +124,9 @@ fun SparcMainScaffold(repository: SparcRepository) {
                                     currentTab = MainTab.DIRECTORY
                                 }
                         ) {
+                            val liveDot = if (state.isRealtimeConnected) "🟢 " else ""
                             Text(
-                                text = "${state.appCustomization.appTitle} • ${state.currentUser.role.badgeEmoji} ${state.currentUser.role.shortLabel(state.appLanguage)}",
+                                text = "$liveDot${state.appCustomization.appTitle} • ${state.currentUser.role.badgeEmoji} ${state.currentUser.role.shortLabel(state.appLanguage)}",
                                 fontSize = 11.sp,
                                 color = Color.White.copy(alpha = 0.88f),
                                 fontWeight = FontWeight.SemiBold,

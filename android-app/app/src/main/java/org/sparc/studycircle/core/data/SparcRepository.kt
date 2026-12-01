@@ -22,6 +22,7 @@ data class SparcAppState(
     val uiCustomization: UserUiCustomization = UserUiCustomization(),
     val apiVault: ApiKeyVaultConfig = ApiKeyVaultConfig(),
     val isSupabaseConnected: Boolean = false,
+    val isRealtimeConnected: Boolean = false,
     val isSyncingLive: Boolean = false,
     val activeCircleId: String? = null,
     val activeDebateThreadId: String? = null,
@@ -59,6 +60,7 @@ class SparcRepository(
     initialSession: SupabaseAuthSession? = null,
     initialAppCustomization: AppCustomizationConfig = AppCustomizationConfig(),
     initialUiCustomization: UserUiCustomization = UserUiCustomization(),
+    initialCachedSnapshot: LiveWorkspaceSnapshot? = null,
     private val useSeedFixtures: Boolean = false,
     private val onPersistTheme: (SparcVisualTheme) -> Unit = {},
     private val onPersistAuth: (Boolean, String, String) -> Unit = { _, _, _ -> },
@@ -67,12 +69,19 @@ class SparcRepository(
     private val onPersistSession: (SupabaseAuthSession?) -> Unit = {},
     private val onPersistAppCustomization: (AppCustomizationConfig) -> Unit = {},
     private val onPersistUiCustomization: (UserUiCustomization) -> Unit = {},
+    private val onPersistSnapshot: (LiveWorkspaceSnapshot?) -> Unit = {},
     private val onSystemAlert: (String, String) -> Unit = { _, _ -> }
 ) {
     private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile
     private var initialSyncDone = false
+    private val syncInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile
+    private var pendingResync = false
     private val alertedKeys: MutableSet<String> = java.util.Collections.synchronizedSet(mutableSetOf())
+
+    private val _isBootstrapReady = MutableStateFlow(!initialAuthenticated || initialSession == null)
+    val isBootstrapReady: StateFlow<Boolean> = _isBootstrapReady.asStateFlow()
 
     private val _state = MutableStateFlow(
         (if (useSeedFixtures) createInitialSeededState() else createCleanEmptyState()).let { base ->
@@ -81,7 +90,7 @@ class SparcRepository(
                 name = initialUserName?.takeIf { it.isNotBlank() } ?: base.currentUser.name,
                 department = initialUserDept?.takeIf { it.isNotBlank() } ?: base.currentUser.department
             )
-            base.copy(
+            val hydrated = base.copy(
                 isAuthenticated = initialAuthenticated,
                 appLanguage = initialLanguage,
                 visualTheme = initialTheme,
@@ -92,9 +101,27 @@ class SparcRepository(
                 activeCircleId = base.circles.firstOrNull()?.id,
                 currentUser = updatedUser
             )
+            if (initialAuthenticated && initialCachedSnapshot != null) {
+                applySnapshotToState(hydrated, initialCachedSnapshot)
+            } else {
+                hydrated
+            }
         }
     )
     val state: StateFlow<SparcAppState> = _state.asStateFlow()
+
+    private val realtimeSocket = SparcRealtimeSocket(
+        scope = repoScope,
+        baseUrlProvider = { supabaseClient.activeSupabaseUrl },
+        anonKeyProvider = { supabaseClient.activeAnonKey },
+        accessTokenProvider = { supabaseClient.currentSession?.accessToken },
+        onRemoteChange = {
+            repoScope.launch { syncFromSupabaseNow(silent = true) }
+        },
+        onStatusChanged = { connected ->
+            _state.update { it.copy(isRealtimeConnected = connected) }
+        }
+    )
 
     init {
         supabaseClient.vaultConfig = initialApiVault
@@ -103,15 +130,71 @@ class SparcRepository(
             supabaseClient.restoreSession(initialSession)
         }
         if (supabaseClient.isConfigured) {
-            repoScope.launch {
-                supabaseClient.fetchPublicAppCustomization().onSuccess { liveCustom ->
-                    onPersistAppCustomization(liveCustom)
-                    _state.update { it.copy(appCustomization = liveCustom) }
+            if (supabaseClient.hasAuthenticatedUser) {
+                realtimeSocket.connect()
+                repoScope.launch {
+                    try {
+                        syncFromSupabaseNow(silent = true)
+                    } finally {
+                        _isBootstrapReady.value = true
+                    }
                 }
-                if (supabaseClient.hasAuthenticatedUser) {
-                    syncFromSupabaseNow(silent = true)
+            } else {
+                _isBootstrapReady.value = true
+                repoScope.launch {
+                    supabaseClient.fetchPublicAppCustomization().onSuccess { liveCustom ->
+                        onPersistAppCustomization(liveCustom)
+                        _state.update { it.copy(appCustomization = liveCustom) }
+                    }
                 }
             }
+        } else {
+            _isBootstrapReady.value = true
+        }
+    }
+
+    private fun applySnapshotToState(
+        s: SparcAppState,
+        snap: LiveWorkspaceSnapshot,
+        bannerOverride: String? = s.statusBannerMessage
+    ): SparcAppState {
+        val liveMe = snap.me ?: s.currentUser
+        val chosenCircleId = s.activeCircleId?.takeIf { id -> snap.circles.any { it.id == id } }
+            ?: snap.activeCircleId
+            ?: snap.circles.firstOrNull()?.id
+
+        return s.copy(
+            isSyncingLive = false,
+            isSupabaseConnected = supabaseClient.isConfigured,
+            appCustomization = snap.appCustomization ?: s.appCustomization,
+            currentUser = liveMe,
+            directoryMembers = snap.peers,
+            books = snap.books,
+            circles = snap.circles,
+            activeCircleId = chosenCircleId,
+            memberStageByUserId = snap.memberStageByUserId,
+            myChapterProgress = snap.myChapterProgress,
+            circleMemberProgress = snap.circleMemberProgress,
+            coAuthorUserIds = snap.coAuthorUserIds,
+            pokesToday = snap.pokesToday,
+            activeMuteScope = snap.activeMuteScope,
+            polls = snap.polls,
+            activeDebateThreadId = snap.activeDebateThreadId,
+            debateComments = snap.debateComments,
+            messages = snap.messages,
+            highlights = snap.highlights,
+            bookOrders = snap.bookOrders,
+            walletHistory = snap.walletHistory,
+            sessions = snap.sessions,
+            supervisionDeals = snap.supervisionDeals,
+            statusBannerMessage = bannerOverride
+        )
+    }
+
+    fun onAppForegrounded() {
+        if (supabaseClient.hasAuthenticatedUser) {
+            realtimeSocket.connect()
+            launchRemoteSync { syncFromSupabaseNow(silent = true) }
         }
     }
 
@@ -131,120 +214,109 @@ class SparcRepository(
     }
 
     suspend fun syncFromSupabaseNow(silent: Boolean = true) {
-        if (!supabaseClient.hasAuthenticatedUser) return
-        if (!silent) {
-            _state.update { it.copy(isSyncingLive = true) }
+        if (!supabaseClient.hasAuthenticatedUser) {
+            _isBootstrapReady.value = true
+            return
         }
-        val snapRes = supabaseClient.fetchLiveWorkspaceSnapshot(emptyList())
-        snapRes.onSuccess { snap ->
-            val currentSnapshotAlerts = mutableListOf<Triple<String, String, String>>()
-            val liveMeSnapshot = snap.me ?: _state.value.currentUser
-            val isEn = _state.value.appLanguage == "en"
+        if (!syncInFlight.compareAndSet(false, true)) {
+            pendingResync = true
+            return
+        }
+        try {
+            if (!silent) {
+                _state.update { it.copy(isSyncingLive = true) }
+            }
+            val snapRes = supabaseClient.fetchLiveWorkspaceSnapshot(emptyList())
+            snapRes.onSuccess { snap ->
+                onPersistSnapshot(snap)
+                val currentSnapshotAlerts = mutableListOf<Triple<String, String, String>>()
+                val liveMeSnapshot = snap.me ?: _state.value.currentUser
+                val isEn = _state.value.appLanguage == "en"
 
-            if (snap.activeMuteScope == null) {
-                snap.pokesToday.filter { it.receiverId == liveMeSnapshot.id }.forEach { pk ->
-                    currentSnapshotAlerts += Triple(
-                        "poke:${pk.id}",
-                        if (isEn) "👋 ${pk.senderName} sent a reading nudge" else "👋 ${pk.senderName} আপনাকে পোক পাঠিয়েছেন",
-                        pk.presetMessage
-                    )
-                }
-            }
-            snap.messages.filter { it.receiverId == liveMeSnapshot.id }.forEach { m ->
-                currentSnapshotAlerts += Triple(
-                    "msg:${m.id}",
-                    if (isEn) "💬 Message from ${m.senderName}" else "💬 ${m.senderName}-এর বার্তা",
-                    m.body
-                )
-            }
-            snap.walletHistory.filter { it.amountBdt > 0 && it.status.equals("Verified", ignoreCase = true) }.forEach { w ->
-                currentSnapshotAlerts += Triple(
-                    "wallet:${w.id}:Verified",
-                    if (isEn) "✅ Wallet Credited (+৳${w.amountBdt.toInt()})" else "✅ ওয়ালেট অনুমোদিত (+৳${w.amountBdt.toInt()})",
-                    "${w.description} (${w.reference})"
-                )
-            }
-            snap.myChapterProgress.forEach { (chNo, prog) ->
-                if (prog.supervisorScore != null) {
-                    currentSnapshotAlerts += Triple(
-                        "grade:$chNo:${prog.supervisorScore}",
-                        if (isEn) "🎓 Chapter $chNo Evaluated by Mentor" else "🎓 অধ্যায় $chNo মেন্টর কর্তৃক মূল্যায়িত",
-                        if (isEn) "Mentor score: ${prog.supervisorScore}" else "মেন্টর প্রদত্ত নম্বর: ${prog.supervisorScore}"
-                    )
-                }
-                if (prog.writingSupervisorApproved) {
-                    currentSnapshotAlerts += Triple(
-                        "writeok:$chNo",
-                        if (isEn) "✍️ Chapter $chNo Writing Approved!" else "✍️ অধ্যায় $chNo রাইটিং অনুমোদিত!",
-                        if (isEn) "Your mentor approved your chapter manuscript." else "মানব মেন্টর আপনার অধ্যায়ের লেখাটি অনুমোদন করেছেন।"
-                    )
-                }
-                if (!prog.peerBuddyId.isNullOrBlank()) {
-                    currentSnapshotAlerts += Triple(
-                        "buddy:$chNo:${prog.peerBuddyId}",
-                        if (isEn) "🤝 Peer Study Buddy Assigned" else "🤝 সহপাঠী স্টাডি বাডি যুক্ত হয়েছে",
-                        if (isEn) "Collaborate on Chapter $chNo!" else "অধ্যায় $chNo একসাথে অনুশীলনের জন্য সহপাঠী বাডি যুক্ত হয়েছে।"
-                    )
-                }
-            }
-            snap.sessions.filter { it.hoursUntilSession in 0..24 }.forEach { sess ->
-                currentSnapshotAlerts += Triple(
-                    "sess:${sess.id}",
-                    if (isEn) "🎥 Upcoming Session: ${sess.title}" else "🎥 আসন্ন লাইভ সেশন: ${sess.title}",
-                    "${sess.scheduleLabel} • ${sess.presenterName}"
-                )
-            }
-
-            if (!initialSyncDone) {
-                currentSnapshotAlerts.forEach { (key, _, _) -> alertedKeys.add(key) }
-                initialSyncDone = true
-            } else {
-                currentSnapshotAlerts.forEach { (key, title, body) ->
-                    if (alertedKeys.add(key)) {
-                        runCatching { onSystemAlert(title, body) }
+                if (snap.activeMuteScope == null) {
+                    snap.pokesToday.filter { it.receiverId == liveMeSnapshot.id }.forEach { pk ->
+                        currentSnapshotAlerts += Triple(
+                            "poke:${pk.id}",
+                            if (isEn) "👋 ${pk.senderName} sent a reading nudge" else "👋 ${pk.senderName} আপনাকে পোক পাঠিয়েছেন",
+                            pk.presetMessage
+                        )
                     }
                 }
-            }
+                snap.messages.filter { it.receiverId == liveMeSnapshot.id }.forEach { m ->
+                    currentSnapshotAlerts += Triple(
+                        "msg:${m.id}",
+                        if (isEn) "💬 Message from ${m.senderName}" else "💬 ${m.senderName}-এর বার্তা",
+                        m.body
+                    )
+                }
+                snap.walletHistory.filter { it.amountBdt > 0 && it.status.equals("Verified", ignoreCase = true) }.forEach { w ->
+                    currentSnapshotAlerts += Triple(
+                        "wallet:${w.id}:Verified",
+                        if (isEn) "✅ Wallet Credited (+৳${w.amountBdt.toInt()})" else "✅ ওয়ালেট অনুমোদিত (+৳${w.amountBdt.toInt()})",
+                        "${w.description} (${w.reference})"
+                    )
+                }
+                snap.myChapterProgress.forEach { (chNo, prog) ->
+                    if (prog.supervisorScore != null) {
+                        currentSnapshotAlerts += Triple(
+                            "grade:$chNo:${prog.supervisorScore}",
+                            if (isEn) "🎓 Chapter $chNo Evaluated by Mentor" else "🎓 অধ্যায় $chNo মেন্টর কর্তৃক মূল্যায়িত",
+                            if (isEn) "Mentor score: ${prog.supervisorScore}" else "মেন্টর প্রদত্ত নম্বর: ${prog.supervisorScore}"
+                        )
+                    }
+                    if (prog.writingSupervisorApproved) {
+                        currentSnapshotAlerts += Triple(
+                            "writeok:$chNo",
+                            if (isEn) "✍️ Chapter $chNo Writing Approved!" else "✍️ অধ্যায় $chNo রাইটিং অনুমোদিত!",
+                            if (isEn) "Your mentor approved your chapter manuscript." else "মানব মেন্টর আপনার অধ্যায়ের লেখাটি অনুমোদন করেছেন।"
+                        )
+                    }
+                    if (!prog.peerBuddyId.isNullOrBlank()) {
+                        currentSnapshotAlerts += Triple(
+                            "buddy:$chNo:${prog.peerBuddyId}",
+                            if (isEn) "🤝 Peer Study Buddy Assigned" else "🤝 সহপাঠী স্টাডি বাডি যুক্ত হয়েছে",
+                            if (isEn) "Collaborate on Chapter $chNo!" else "অধ্যায় $chNo একসাথে অনুশীলনের জন্য সহপাঠী বাডি যুক্ত হয়েছে।"
+                        )
+                    }
+                }
+                snap.sessions.filter { it.hoursUntilSession in 0..24 }.forEach { sess ->
+                    currentSnapshotAlerts += Triple(
+                        "sess:${sess.id}",
+                        if (isEn) "🎥 Upcoming Session: ${sess.title}" else "🎥 আসন্ন লাইভ সেশন: ${sess.title}",
+                        "${sess.scheduleLabel} • ${sess.presenterName}"
+                    )
+                }
 
-            _state.update { s ->
-                val liveMe = snap.me ?: s.currentUser
-                onPersistAuth(s.isAuthenticated, liveMe.name, liveMe.department)
-                snap.appCustomization?.let { onPersistAppCustomization(it) }
-                val chosenCircleId = s.activeCircleId?.takeIf { id -> snap.circles.any { it.id == id } }
-                    ?: snap.activeCircleId
-                    ?: snap.circles.firstOrNull()?.id
+                if (!initialSyncDone) {
+                    currentSnapshotAlerts.forEach { (key, _, _) -> alertedKeys.add(key) }
+                    initialSyncDone = true
+                } else {
+                    currentSnapshotAlerts.forEach { (key, title, body) ->
+                        if (alertedKeys.add(key)) {
+                            runCatching { onSystemAlert(title, body) }
+                        }
+                    }
+                }
 
-                s.copy(
-                    isSyncingLive = false,
-                    isSupabaseConnected = supabaseClient.isConfigured,
-                    appCustomization = snap.appCustomization ?: s.appCustomization,
-                    currentUser = liveMe,
-                    directoryMembers = snap.peers,
-                    books = snap.books,
-                    circles = snap.circles,
-                    activeCircleId = chosenCircleId,
-                    memberStageByUserId = snap.memberStageByUserId,
-                    myChapterProgress = snap.myChapterProgress,
-                    circleMemberProgress = snap.circleMemberProgress,
-                    coAuthorUserIds = snap.coAuthorUserIds,
-                    pokesToday = snap.pokesToday,
-                    activeMuteScope = snap.activeMuteScope,
-                    polls = snap.polls,
-                    activeDebateThreadId = snap.activeDebateThreadId,
-                    debateComments = snap.debateComments,
-                    messages = snap.messages,
-                    highlights = snap.highlights,
-                    bookOrders = snap.bookOrders,
-                    walletHistory = snap.walletHistory,
-                    sessions = snap.sessions,
-                    supervisionDeals = snap.supervisionDeals,
-                    statusBannerMessage = if (!silent) {
+                _state.update { s ->
+                    val liveMe = snap.me ?: s.currentUser
+                    onPersistAuth(s.isAuthenticated, liveMe.name, liveMe.department)
+                    snap.appCustomization?.let { onPersistAppCustomization(it) }
+                    val banner = if (!silent) {
                         if (s.appLanguage == "en") "✓ Synced with Server" else "✓ সার্ভারের সাথে সিঙ্ক সম্পন্ন হয়েছে"
                     } else s.statusBannerMessage
-                )
+                    applySnapshotToState(s, snap, banner)
+                }
+            }.onFailure {
+                _state.update { it.copy(isSyncingLive = false) }
             }
-        }.onFailure {
-            _state.update { it.copy(isSyncingLive = false) }
+        } finally {
+            _isBootstrapReady.value = true
+            syncInFlight.set(false)
+            if (pendingResync) {
+                pendingResync = false
+                repoScope.launch { syncFromSupabaseNow(silent = true) }
+            }
         }
     }
 
@@ -325,6 +397,7 @@ class SparcRepository(
             )
         }
         if (supabaseClient.hasAuthenticatedUser) {
+            realtimeSocket.connect()
             syncFromSupabaseNow(silent = true)
         }
         return Result.success(Unit)
@@ -390,18 +463,22 @@ class SparcRepository(
             )
         }
         if (supabaseClient.hasAuthenticatedUser) {
+            realtimeSocket.connect()
             syncFromSupabaseNow(silent = true)
         }
         return Result.success(Unit)
     }
 
     fun loginInstantDemo() {
+        realtimeSocket.disconnect()
         supabaseClient.clearSession()
+        onPersistSnapshot(null)
         val u = _state.value.currentUser
         onPersistAuth(true, u.name, u.department)
         _state.update {
             it.copy(
                 isAuthenticated = true,
+                isRealtimeConnected = false,
                 statusBannerMessage = if (it.appLanguage == "en") "Entered Demo Researcher Mode." else "ডেমো গবেষক মোডে প্রবেশ করেছেন।"
             )
         }
@@ -430,11 +507,13 @@ class SparcRepository(
     fun logout() {
         initialSyncDone = false
         alertedKeys.clear()
+        realtimeSocket.disconnect()
         supabaseClient.clearSession()
+        onPersistSnapshot(null)
         onPersistAuth(false, "", "")
         _state.update { s ->
             if (useSeedFixtures) {
-                s.copy(isAuthenticated = false, statusBannerMessage = null)
+                s.copy(isAuthenticated = false, isRealtimeConnected = false, statusBannerMessage = null)
             } else {
                 createCleanEmptyState().copy(
                     isAuthenticated = false,
@@ -444,6 +523,7 @@ class SparcRepository(
                     uiCustomization = s.uiCustomization,
                     apiVault = s.apiVault,
                     isSupabaseConnected = supabaseClient.isConfigured,
+                    isRealtimeConnected = false,
                     statusBannerMessage = null
                 )
             }
