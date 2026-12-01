@@ -357,15 +357,12 @@ private fun QuizAndCalibrationView(
         mutableStateOf(progress.submittedAnswers)
     }
 
-    val outcomesList = remember(chapter.learningOutcomes) {
-        chapter.learningOutcomes.ifEmpty {
-            listOf(
-                tr("মূল তাত্ত্বিক ধারণা অনুধাবন", "Core theoretical concepts"),
-                tr("প্রমাণ ও উদাহরণ বিশ্লেষণ", "Evidence & example analysis"),
-                tr("নিজস্ব সমালোচনামূলক মূল্যায়ন", "Independent critical evaluation")
-            )
-        }
-    }
+    val defaultOutcomes = listOf(
+        tr("মূল তাত্ত্বিক ধারণা অনুধাবন", "Core theoretical concepts"),
+        tr("প্রমাণ ও উদাহরণ বিশ্লেষণ", "Evidence & example analysis"),
+        tr("নিজস্ব সমালোচনামূলক মূল্যায়ন", "Independent critical evaluation")
+    )
+    val outcomesList = chapter.learningOutcomes.ifEmpty { defaultOutcomes }
 
     var loRatings by remember(chapter.id, progress.selfRatings, outcomesList.size) {
         mutableStateOf(
