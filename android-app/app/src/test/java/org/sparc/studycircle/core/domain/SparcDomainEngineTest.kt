@@ -825,6 +825,44 @@ class SparcDomainEngineTest {
         assertEquals(8, fullOutcome.autoScore)
         assertTrue(fullOutcome.genuinenessPassed)
     }
+
+    @Test
+    fun `quiz release modes enforce delayed_publish lock until published or scheduled timestamp`() {
+        assertEquals(QuizReleaseMode.INSTANT_PER_QUESTION, QuizReleaseMode.fromSql("instant_per_question"))
+        assertEquals(QuizReleaseMode.INSTANT_ON_SUBMIT, QuizReleaseMode.fromSql("instant_on_submit"))
+        assertEquals(QuizReleaseMode.DELAYED_PUBLISH, QuizReleaseMode.fromSql("delayed_publish"))
+
+        val baseCh = ChapterItem(
+            id = "ch-1",
+            bookId = "b-1",
+            chapterNo = 1,
+            title = "Chapter 1",
+            type = ChapterType.STANDARD,
+            totalPages = 24,
+            defaultReadingMinutes = 90,
+            audioSummaryTitle = "Audio",
+            audioDurationMinutes = 6,
+            flashNotes = emptyList(),
+            sections = emptyList(),
+            learningOutcomes = emptyList(),
+            questions = emptyList(),
+            writingTaskPrompt = ""
+        )
+
+        // Instant modes are always released upon submission
+        assertTrue(baseCh.copy(quizMode = QuizReleaseMode.INSTANT_PER_QUESTION, answerKeyPublished = false).isAnswerReleased(1_000L))
+        assertTrue(baseCh.copy(quizMode = QuizReleaseMode.INSTANT_ON_SUBMIT, answerKeyPublished = false).isAnswerReleased(1_000L))
+
+        // Delayed publish mode stays locked until manual publish or scheduled timestamp arrives
+        val delayedLocked = baseCh.copy(
+            quizMode = QuizReleaseMode.DELAYED_PUBLISH,
+            answerKeyPublished = false,
+            answerPublishAtEpochMs = 50_000L
+        )
+        assertFalse(delayedLocked.isAnswerReleased(nowMs = 49_999L))
+        assertTrue(delayedLocked.isAnswerReleased(nowMs = 50_000L))
+        assertTrue(delayedLocked.copy(answerKeyPublished = true, answerPublishAtEpochMs = null).isAnswerReleased(nowMs = 1_000L))
+    }
 }
 
 

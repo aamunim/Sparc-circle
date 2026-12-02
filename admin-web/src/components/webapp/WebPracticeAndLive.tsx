@@ -2,19 +2,27 @@
 
 import React, { useEffect, useMemo, useState } from "react";
 import {
+  ArrowLeft,
   BookOpen,
   CheckCircle2,
   ClipboardCheck,
+  Clock,
   ExternalLink,
+  Flag,
   KeyRound,
-  Lock,
+  LayoutGrid,
+  ListChecks,
+  Play,
   Presentation,
   RefreshCw,
+  ShieldCheck,
   Star,
+  Trophy,
   Video,
 } from "lucide-react";
 import { friendlyError, server, shortDate } from "@/lib/server";
 import type {
+  QuizReleaseMode,
   WebBook,
   WebChapter,
   WebCircle,
@@ -41,6 +49,18 @@ interface Props {
   onRefresh: () => void;
 }
 
+interface InstantCheckResult {
+  locked: boolean;
+  is_auto_scored: boolean;
+  is_correct: boolean;
+  awarded_marks: number | null;
+  max_marks: number;
+  correct_answer: string;
+  explanation_bn: string;
+  explanation_en: string;
+  model_points: string[];
+}
+
 const QUESTION_TYPE_META: Record<
   string,
   { bn: string; en: string; emoji: string; placeholder: string }
@@ -49,7 +69,7 @@ const QUESTION_TYPE_META: Record<
     bn: "শূন্যস্থান পূরণ",
     en: "Fill in the Blank",
     emoji: "✏️",
-    placeholder: "শূন্যস্থানের সঠিক শব্দ বা সংখ্যা লিখুন…",
+    placeholder: "শূন্যস্থান লিখুন…",
   },
   one_word: {
     bn: "এক কথায় উত্তর",
@@ -70,10 +90,10 @@ const QUESTION_TYPE_META: Record<
     placeholder: "",
   },
   matching: {
-    bn: "মিলকরণ (Matching)",
+    bn: "ভিজ্যুয়াল মিলকরণ",
     en: "Matching",
     emoji: "🔗",
-    placeholder: "উদাহরণ: 1-c, 2-d, 3-a, 4-b",
+    placeholder: "1-c, 2-d, 3-a, 4-b",
   },
   short_answer: {
     bn: "সংক্ষিপ্ত উত্তর",
@@ -129,12 +149,10 @@ function resolveQuestionCategory(q: WebQuestion): string {
 
 function cleanPrimaryPromptBn(q: WebQuestion): string {
   let text = (q.promptBn ?? "").trim();
-  // Strip trailing "[p. 1]" if bookPageRef is already shown as a badge
   if (q.bookPageRef) {
     const escaped = q.bookPageRef.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     text = text.replace(new RegExp(`\\s*\\[${escaped}\\]\\s*$`), "").trim();
   }
-  // Strip duplicated "\n(English prompt)" when promptEn is already rendered separately
   if (q.promptEn && q.promptEn.trim()) {
     const enTrim = q.promptEn.trim();
     const suffix = `\n(${enTrim})`;
@@ -192,34 +210,40 @@ function extractOptionKey(opt: string, index: number): { key: string; cleanText:
   if (m) {
     return { key: m[1].toLowerCase(), cleanText: m[2].trim() };
   }
-  const fallbackKey = String.fromCharCode(97 + index); // a, b, c, d
+  const fallbackKey = String.fromCharCode(97 + index);
   return { key: fallbackKey, cleanText: opt.trim() };
 }
 
-function renderPromptWithInlineBlank(text: string, currentVal: string) {
-  if (!/_{2,}/.test(text)) return <>{text}</>;
-  const parts = text.split(/(_{2,})/g);
-  const trimmed = currentVal.trim();
-  return (
-    <>
-      {parts.map((part, i) =>
-        /^_{2,}$/.test(part) ? (
-          <span
-            key={i}
-            className={`inline-flex items-center px-2.5 py-0.5 mx-1 rounded-md border text-xs font-bold align-baseline ${
-              trimmed
-                ? "bg-emerald-100 border-[#0F5132] text-[#0F5132]"
-                : "bg-amber-50 border-dashed border-amber-400 text-amber-800"
-            }`}
-          >
-            {trimmed || "শূন্যস্থান"}
-          </span>
-        ) : (
-          <React.Fragment key={i}>{part}</React.Fragment>
-        )
-      )}
-    </>
-  );
+function deterministicShuffle(opts: string[], seedStr: string): string[] {
+  const copy = [...opts];
+  let hash = 0;
+  for (let i = 0; i < seedStr.length; i++) {
+    hash = (hash * 31 + seedStr.charCodeAt(i)) | 0;
+  }
+  for (let i = copy.length - 1; i > 0; i--) {
+    hash = (hash * 1664525 + 1013904223) | 0;
+    const j = Math.abs(hash) % (i + 1);
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+function formatSeconds(sec: number): string {
+  const safe = Math.max(0, sec);
+  const m = Math.floor(safe / 60);
+  const s = safe % 60;
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
+function formatCountdownUntil(isoTarget: string | null | undefined, nowMs: number): string {
+  if (!isoTarget) return "মেন্টরের ঘোষণার পর";
+  const diffSec = Math.max(0, Math.floor((new Date(isoTarget).getTime() - nowMs) / 1000));
+  if (diffSec <= 0) return "এখনই উন্মুক্ত হচ্ছে…";
+  const hrs = Math.floor(diffSec / 3600);
+  const mins = Math.floor((diffSec % 3600) / 60);
+  const secs = diffSec % 60;
+  if (hrs > 0) return `${hrs} ঘণ্টা ${mins} মিনিট পর`;
+  return `${mins} মিনিট ${secs} সেকেন্ড পর`;
 }
 
 export default function WebPracticeAndLive({
@@ -239,10 +263,24 @@ export default function WebPracticeAndLive({
 }: Props) {
   const [subTab, setSubTab] = useState<"practice" | "live">("practice");
   const [selectedBookIdOverride, setSelectedBookIdOverride] = useState<string>("");
+
+  // Exercise Studio 2.0 Navigation States
+  const [stageScreen, setStageScreen] = useState<"launchpad" | "player" | "result">("launchpad");
+  const [viewMode, setViewMode] = useState<"card" | "sheet">("card");
+  const [currentIdx, setCurrentIdx] = useState<number>(0);
+  const [activeMatchingLeft, setActiveMatchingLeft] = useState<string>("1");
+  const [flaggedIds, setFlaggedIds] = useState<Record<string, boolean>>({});
+  const [instantFeedbackByQ, setInstantFeedbackByQ] = useState<Record<string, InstantCheckResult>>({});
+  const [checkingInstantQId, setCheckingInstantQId] = useState<string>("");
+  const [resultFilter, setResultFilter] = useState<"all" | "wrong" | "lo">("all");
+
   const [checkedSections, setCheckedSections] = useState<string[]>([]);
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [ratings, setRatings] = useState<number[]>([4, 4, 4]);
   const [reattemptMode, setReattemptMode] = useState(false);
+  const [remainingTimerSec, setRemainingTimerSec] = useState<number | null>(null);
+  const [nowTickMs, setNowTickMs] = useState<number>(() => Date.now());
+
   const [busyStage, setBusyStage] = useState(false);
   const [submittingQuiz, setSubmittingQuiz] = useState(false);
   const [savingRatings, setSavingRatings] = useState(false);
@@ -250,7 +288,6 @@ export default function WebPracticeAndLive({
   const [slideUrlInput, setSlideUrlInput] = useState("");
   const [savingSlide, setSavingSlide] = useState(false);
 
-  // Prefer a circle whose book has exercises if no explicit override
   const preferredCircle = useMemo(() => {
     const byExplicit = circles.find((c) => c.id === activeCircleId);
     if (byExplicit) return byExplicit;
@@ -307,10 +344,28 @@ export default function WebPracticeAndLive({
     );
   }, [myProgress, activeCircle, activeChapter]);
 
+  const isSubmitted =
+    currentProgress?.status === "Exercises Submitted" ||
+    currentProgress?.status === "Learning Verified";
+
+  const quizMode: QuizReleaseMode = activeChapter?.quizMode ?? "instant_per_question";
+  const isAnswerReleased = useMemo(() => {
+    if (!activeChapter) return true;
+    if (quizMode !== "delayed_publish") return true;
+    if (activeChapter.answerKeyPublished) return true;
+    if (activeChapter.answerPublishAt && new Date(activeChapter.answerPublishAt).getTime() <= nowTickMs) {
+      return true;
+    }
+    return false;
+  }, [activeChapter, quizMode, nowTickMs]);
+
+  // Reset per-chapter state cleanly when switching chapters
   useEffect(() => {
     setCheckedSections(currentProgress?.completedSections ?? []);
     setAnswers(currentProgress?.submittedAnswers ?? {});
+    setCurrentIdx(0);
     setReattemptMode(false);
+    setRemainingTimerSec(null);
     if (currentProgress?.selfRatings && currentProgress.selfRatings.length > 0) {
       setRatings(currentProgress.selfRatings);
     } else if (activeChapter && activeChapter.learningOutcomes.length > 0) {
@@ -318,11 +373,52 @@ export default function WebPracticeAndLive({
     } else {
       setRatings([4, 4, 4]);
     }
-  }, [currentProgress, activeChapter]);
+    setStageScreen(isSubmitted ? "result" : "launchpad");
+  }, [activeChapter?.id, isSubmitted]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Keep submitted answers synced if updated remotely
+  useEffect(() => {
+    if (currentProgress?.submittedAnswers && Object.keys(currentProgress.submittedAnswers).length > 0) {
+      setAnswers((prev) => ({ ...currentProgress.submittedAnswers, ...prev }));
+    }
+  }, [currentProgress?.submittedAnswers]);
+
+  // Live 1s ticker for Timed Quiz OR Delayed Publish Countdown
+  useEffect(() => {
+    const needsDelayedTick =
+      stageScreen === "result" && quizMode === "delayed_publish" && !isAnswerReleased;
+    const needsQuizTimer = stageScreen === "player" && remainingTimerSec !== null && remainingTimerSec > 0;
+    if (!needsDelayedTick && !needsQuizTimer) return;
+
+    const id = window.setInterval(() => {
+      setNowTickMs(Date.now());
+      if (needsQuizTimer) {
+        setRemainingTimerSec((prev) => {
+          if (prev === null) return null;
+          if (prev <= 1) return 0;
+          return prev - 1;
+        });
+      }
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [stageScreen, quizMode, isAnswerReleased, remainingTimerSec]);
+
+  // Auto-refresh once when scheduled publish time arrives so unlocked Answer Key loads!
+  useEffect(() => {
+    if (
+      quizMode === "delayed_publish" &&
+      activeChapter?.answerPublishAt &&
+      !activeChapter.answerKeyPublished &&
+      new Date(activeChapter.answerPublishAt).getTime() <= nowTickMs &&
+      activeChapter.questions.every((q) => !q.correctAnswer)
+    ) {
+      onRefresh();
+    }
+  }, [quizMode, activeChapter, nowTickMs, onRefresh]);
 
   const ensureCircleForBook = async (): Promise<string> => {
     if (activeCircle && (!activeBook || activeCircle.bookId === activeBook.id)) {
-      if (!activeCircle.memberIds.includes(myUid)) {
+      if (myUid && !activeCircle.memberIds.includes(myUid)) {
         await server()
           .from("study_circle_members")
           .upsert({ circle_id: activeCircle.id, user_id: myUid, invite_status: "joined" });
@@ -356,6 +452,10 @@ export default function WebPracticeAndLive({
 
   const declareStage = async (stageLabel: "Reading in Progress" | "Reading Completed") => {
     if (!activeChapter) return;
+    if (!myUid) {
+      notify("অগ্রগতি সংরক্ষণ করতে সাইন ইন করুন।", "err");
+      return;
+    }
     setBusyStage(true);
     try {
       const cid = await ensureCircleForBook();
@@ -376,7 +476,7 @@ export default function WebPracticeAndLive({
       if (error) throw error;
       notify(
         stageLabel === "Reading Completed"
-          ? "🎉 অভিনন্দন! পড়া সম্পন্ন ঘোষিত হয়েছে — এখন অনুশীলনী জমা দিতে পারবেন।"
+          ? "🎉 অভিনন্দন! পড়া সম্পন্ন ঘোষিত হয়েছে!"
           : "✓ পাঠের অগ্রগতি সংরক্ষিত হয়েছে!",
         "ok"
       );
@@ -388,8 +488,39 @@ export default function WebPracticeAndLive({
     }
   };
 
+  const checkSingleQuestionNow = async (q: WebQuestion, andAdvance = false) => {
+    const val = (answers[q.id] ?? "").trim();
+    if (!val) {
+      notify("উত্তর যাচাই করার আগে আপনার উত্তর লিখুন বা নির্বাচন করুন।", "err");
+      return;
+    }
+    setCheckingInstantQId(q.id);
+    try {
+      const { data, error } = await server().rpc("check_single_question_instant_rpc", {
+        p_question_id: q.id,
+        p_answer: val,
+      });
+      if (error) throw error;
+      const res = data as InstantCheckResult;
+      setInstantFeedbackByQ((prev) => ({ ...prev, [q.id]: res }));
+      if (andAdvance && activeChapter && currentIdx < activeChapter.questions.length - 1) {
+        window.setTimeout(() => {
+          setCurrentIdx((i) => Math.min(i + 1, activeChapter.questions.length - 1));
+        }, 900);
+      }
+    } catch (e) {
+      notify(friendlyError(e), "err");
+    } finally {
+      setCheckingInstantQId("");
+    }
+  };
+
   const submitExercises = async (isReattempt = false) => {
     if (!activeChapter) return;
+    if (!myUid) {
+      notify("অনুশীলনী জমা দিতে অনুগ্রহ করে সাইন ইন করুন।", "err");
+      return;
+    }
     setSubmittingQuiz(true);
     try {
       const sb = server();
@@ -443,12 +574,19 @@ export default function WebPracticeAndLive({
       if (error) throw error;
       const score = (data as { auto_score?: number } | null)?.auto_score ?? 0;
       setReattemptMode(false);
-      notify(
-        isReattempt
-          ? `🔄 পুনঃচেষ্টা সফলভাবে সংরক্ষিত হয়েছে! নতুন অটো-স্কোর: ${score}`
-          : `✅ অনুশীলনী সফলভাবে জমা হয়েছে! তাৎক্ষণিক অটো-স্কোর: ${score} — উত্তরপত্র আনলক হয়েছে।`,
-        "ok"
-      );
+      setRemainingTimerSec(null);
+      setStageScreen("result");
+
+      if (quizMode === "delayed_publish" && !isAnswerReleased) {
+        notify("🔒 আপনার উত্তরপত্র নিরাপদে জমা হয়েছে! নির্ধারিত সময়ে ফলাফল ও উত্তরপত্র প্রকাশিত হবে।", "ok");
+      } else {
+        notify(
+          isReattempt
+            ? `🔄 পুনঃচেষ্টা সংরক্ষিত হয়েছে! নতুন অটো-স্কোর: ${score}`
+            : `✅ অনুশীলনী সফলভাবে জমা হয়েছে! তাৎক্ষণিক অটো-স্কোর: ${score}`,
+          "ok"
+        );
+      }
       onRefresh();
     } catch (er) {
       notify(friendlyError(er), "err");
@@ -456,6 +594,14 @@ export default function WebPracticeAndLive({
       setSubmittingQuiz(false);
     }
   };
+
+  // Auto-submit if countdown timer reaches 0
+  useEffect(() => {
+    if (remainingTimerSec === 0 && stageScreen === "player" && !submittingQuiz && !isSubmitted) {
+      notify("⏱️ নির্ধারিত সময় শেষ! আপনার উত্তরপত্র স্বয়ংক্রিয়ভাবে জমা হচ্ছে…", "ok");
+      void submitExercises(false);
+    }
+  }, [remainingTimerSec]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const saveSelfRatings = async () => {
     if (!currentProgress?.id) {
@@ -469,7 +615,7 @@ export default function WebPracticeAndLive({
         .update({ self_ratings: ratings })
         .eq("id", currentProgress.id);
       if (error) throw error;
-      notify("⭐ আপনার শিখনফল আত্মমূল্যায়ন (Confidence Calibration) সংরক্ষিত হয়েছে!", "ok");
+      notify("⭐ আপনার শিখনফল আত্মমূল্যায়ন সংরক্ষিত হয়েছে!", "ok");
       onRefresh();
     } catch (er) {
       notify(friendlyError(er), "err");
@@ -478,19 +624,86 @@ export default function WebPracticeAndLive({
     }
   };
 
+  const startExercisePlayer = (forReattempt = false) => {
+    if (!activeChapter) return;
+    if (forReattempt) {
+      setReattemptMode(true);
+      const firstAutoIdx = activeChapter.questions.findIndex((q) => q.isAutoScored);
+      setCurrentIdx(firstAutoIdx >= 0 ? firstAutoIdx : 0);
+    } else {
+      setCurrentIdx(0);
+    }
+    if (
+      !isSubmitted &&
+      (activeChapter.quizTimeLimitMinutes ?? 0) > 0 &&
+      remainingTimerSec === null
+    ) {
+      setRemainingTimerSec((activeChapter.quizTimeLimitMinutes ?? 20) * 60);
+    }
+    setStageScreen("player");
+  };
+
+  // Category Breakdown Counts for Launchpad & Scorecard
+  const questions = activeChapter?.questions ?? [];
+  const categoryStats = useMemo(() => {
+    const counts = {
+      fill_blank: { q: 0, marks: 0, earned: 0 },
+      one_word: { q: 0, marks: 0, earned: 0 },
+      mcq: { q: 0, marks: 0, earned: 0 },
+      true_false: { q: 0, marks: 0, earned: 0 },
+      matching: { q: 0, marks: 0, earned: 0 },
+      open: { q: 0, marks: 0, earned: 0 },
+    };
+    questions.forEach((q) => {
+      const cat = resolveQuestionCategory(q);
+      const bucket =
+        cat === "fill_blank"
+          ? counts.fill_blank
+          : cat === "one_word"
+          ? counts.one_word
+          : cat === "mcq"
+          ? counts.mcq
+          : cat === "true_false"
+          ? counts.true_false
+          : cat === "matching"
+          ? counts.matching
+          : counts.open;
+      bucket.q += 1;
+      bucket.marks += q.maxMarks;
+      if (q.isAutoScored) {
+        bucket.earned += currentProgress?.awardedMarksByQId?.[q.id] ?? 0;
+      } else {
+        bucket.earned += currentProgress?.openQuestionScores?.[q.id] ?? 0;
+      }
+    });
+    return counts;
+  }, [questions, currentProgress]);
+
+  const autoMaxMarks = useMemo(
+    () => questions.filter((q) => q.isAutoScored).reduce((s, q) => s + q.maxMarks, 0),
+    [questions]
+  );
+  const openMaxMarks = useMemo(
+    () => questions.filter((q) => !q.isAutoScored).reduce((s, q) => s + q.maxMarks, 0),
+    [questions]
+  );
+  const answeredCount = useMemo(
+    () => questions.filter((q) => (answers[q.id] ?? "").trim().length > 0).length,
+    [questions, answers]
+  );
+
+  // Live Sessions Helpers
   const circleSessions = useMemo(
     () => (activeCircle ? sessions.filter((s) => s.circleId === activeCircle.id) : sessions),
     [sessions, activeCircle]
   );
-
   const liveMeetingUrl = useMemo(() => {
-    const raw =
+    return (
       circleSessions[0]?.meetingUrl ||
       activeCircle?.defaultMeetingUrl ||
-      `${customization.customJitsiUrl}/SPARC_${(activeCircle?.id ?? "Cohort").slice(0, 8)}`;
-    return raw;
+      `${customization.customJitsiUrl}/SPARC_${(activeCircle?.id ?? "Cohort").slice(0, 8)}`
+    );
   }, [circleSessions, activeCircle, customization.customJitsiUrl]);
-
   const isJitsiRoom = useMemo(
     () =>
       /jit\.si|jitsi/i.test(liveMeetingUrl) ||
@@ -520,42 +733,20 @@ export default function WebPracticeAndLive({
     }
   };
 
-  const isSubmitted =
-    currentProgress?.status === "Exercises Submitted" ||
-    currentProgress?.status === "Learning Verified";
-
-  const autoQuestions = useMemo(
-    () => (activeChapter?.questions ?? []).filter((q) => q.isAutoScored),
-    [activeChapter]
-  );
-  const openQuestions = useMemo(
-    () => (activeChapter?.questions ?? []).filter((q) => !q.isAutoScored),
-    [activeChapter]
-  );
-  const autoMaxMarks = useMemo(
-    () => autoQuestions.reduce((acc, q) => acc + q.maxMarks, 0),
-    [autoQuestions]
-  );
-  const openMaxMarks = useMemo(
-    () => openQuestions.reduce((acc, q) => acc + q.maxMarks, 0),
-    [openQuestions]
-  );
-  const answeredCount = useMemo(
-    () =>
-      (activeChapter?.questions ?? []).filter((q) => (answers[q.id] ?? "").trim().length > 0)
-        .length,
-    [activeChapter, answers]
-  );
-
-  const renderQuestionCard = (q: WebQuestion) => {
+  // Interactive Question Body Renderer (Inline Fill-in-Blank, Visual Connector Matching, Shuffled MCQ, etc.)
+  const renderInteractiveQuestionCard = (q: WebQuestion, showHeader = true) => {
     const cat = resolveQuestionCategory(q);
     const meta = QUESTION_TYPE_META[cat] ?? QUESTION_TYPE_META.short_answer;
     const val = answers[q.id] ?? "";
     const locked = isSubmitted && !(reattemptMode && q.isAutoScored);
     const primaryBn = cleanPrimaryPromptBn(q);
     const showEn = Boolean(q.promptEn && q.promptEn.trim() && q.promptEn.trim() !== primaryBn);
-    const awarded = currentProgress?.awardedMarksByQId?.[q.id];
-    const openAwarded = currentProgress?.openQuestionScores?.[q.id];
+    const instantRes = instantFeedbackByQ[q.id];
+    const awarded =
+      isSubmitted && isAnswerReleased
+        ? currentProgress?.awardedMarksByQId?.[q.id]
+        : instantRes?.awarded_marks ?? undefined;
+
     const diff = (q.difficulty ?? "Moderate").toLowerCase();
     const diffLabel = diff.includes("easy")
       ? "🟢 সহজ"
@@ -565,128 +756,141 @@ export default function WebPracticeAndLive({
     const domainLabel =
       (q.domain ?? "").toLowerCase().includes("prac") ? "🛠️ প্রায়োগিক" : "📘 তাত্ত্বিক";
 
+    const displayOptions =
+      cat === "mcq" && activeChapter?.shuffleOptions
+        ? deterministicShuffle(q.options, `${myUid || "guest"}:${q.id}`)
+        : q.options;
+
     return (
-      <div
-        key={q.id}
-        className="p-4 rounded-2xl bg-slate-50/90 border border-slate-200/90 space-y-3 transition hover:border-slate-300"
-      >
-        {/* Top Metadata Row */}
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-slate-900 text-white">
-              প্রশ্ন {q.questionNo}
-            </span>
-            <Pill tone={q.isAutoScored ? "emerald" : "blue"}>
-              {meta.emoji} অংশ {q.sectionCode} • {meta.bn}
-            </Pill>
-            <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-white border border-slate-200 text-slate-700">
-              {diffLabel}
-            </span>
-            <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-white border border-slate-200 text-slate-700">
-              {domainLabel}
-            </span>
-            {q.bookPageRef && (
-              <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 border border-amber-200 text-amber-900">
-                📖 {q.bookPageRef}
+      <div key={q.id} className="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-xs space-y-4">
+        {showHeader && (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="px-2.5 py-0.5 rounded-full text-xs font-extrabold bg-[#0F5132] text-white">
+                প্রশ্ন {q.questionNo}
               </span>
-            )}
-          </div>
+              <Pill tone={q.isAutoScored ? "emerald" : "blue"}>
+                {meta.emoji} অংশ {q.sectionCode}: {meta.bn}
+              </Pill>
+              <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-50 border border-slate-200 text-slate-700">
+                {diffLabel}
+              </span>
+              <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-50 border border-slate-200 text-slate-700">
+                {domainLabel}
+              </span>
+              {q.bookPageRef && (
+                <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-50 border border-amber-200 text-amber-950">
+                  📖 {q.bookPageRef}
+                </span>
+              )}
+            </div>
 
-          <div className="flex items-center gap-2">
-            {isSubmitted && q.isAutoScored && awarded != null && (
-              <span
-                className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
-                  awarded >= q.maxMarks
-                    ? "bg-emerald-100 text-emerald-900"
+            <div className="flex items-center gap-2">
+              {awarded != null && q.isAutoScored && (
+                <span
+                  className={`px-2.5 py-0.5 rounded-full text-xs font-extrabold ${
+                    awarded >= q.maxMarks
+                      ? "bg-emerald-100 text-emerald-950"
+                      : awarded > 0
+                      ? "bg-amber-100 text-amber-950"
+                      : "bg-red-100 text-red-800"
+                  }`}
+                >
+                  {awarded >= q.maxMarks
+                    ? `✓ সঠিক (+${awarded}/${q.maxMarks})`
                     : awarded > 0
-                    ? "bg-amber-100 text-amber-900"
-                    : "bg-red-100 text-red-800"
-                }`}
-              >
-                {awarded >= q.maxMarks
-                  ? `✓ সঠিক (+${awarded}/${q.maxMarks})`
-                  : awarded > 0
-                  ? `⚡ আংশিক (+${awarded}/${q.maxMarks})`
-                  : `✗ ভুল (0/${q.maxMarks})`}
+                    ? `⚡ আংশিক (+${awarded}/${q.maxMarks})`
+                    : `✗ ভুল (0/${q.maxMarks})`}
+                </span>
+              )}
+              <span className="px-3 py-0.5 rounded-full text-xs font-extrabold bg-slate-100 text-slate-800 border border-slate-200">
+                মান: {q.maxMarks}
               </span>
-            )}
-            {isSubmitted && !q.isAutoScored && (
-              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-sky-100 text-sky-900">
-                {openAwarded != null
-                  ? `🎓 মেন্টর নম্বর: ${openAwarded}/${q.maxMarks}`
-                  : "⏳ মেন্টর মূল্যায়নাধীন"}
-              </span>
-            )}
-            <span className="text-[11px] font-bold text-slate-600 bg-white px-2.5 py-0.5 rounded-full border border-slate-200">
-              মান: {q.maxMarks}
-            </span>
+            </div>
           </div>
-        </div>
+        )}
 
-        {/* Bilingual Prompt */}
-        <div className="space-y-1">
-          <p className="text-sm font-bold text-slate-900 leading-relaxed">
-            {cat === "fill_blank" ? renderPromptWithInlineBlank(primaryBn, val) : primaryBn}
-          </p>
-          {showEn && (
-            <p className="text-xs text-slate-600 leading-relaxed">
-              {cat === "fill_blank" ? renderPromptWithInlineBlank(q.promptEn!, val) : q.promptEn}
-            </p>
-          )}
-        </div>
-
-        {/* Dedicated Question Type Inputs */}
+        {/* Question Prompt & Dedicated Interactive Input */}
         {cat === "fill_blank" ? (
-          <div className="p-3 rounded-xl bg-white border border-emerald-200/90 space-y-1.5">
-            <label className="text-[11px] font-bold text-[#0F5132] block">
-              ✏️ শূন্যস্থানের সঠিক শব্দ বা সংখ্যাটি লিখুন:
-            </label>
-            <input
-              type="text"
-              disabled={locked}
-              value={val}
-              onChange={(e) => setAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))}
-              placeholder={meta.placeholder}
-              className={`${inputCls} font-semibold`}
-            />
+          <div className="space-y-2.5 p-4 rounded-2xl bg-[#F8F7F4] border border-emerald-200/80">
+            <div className="text-base font-bold text-slate-900 leading-loose">
+              {/_{2,}/.test(primaryBn) ? (
+                primaryBn.split(/(_{2,})/g).map((seg, sIdx) =>
+                  /^_{2,}$/.test(seg) ? (
+                    <input
+                      key={sIdx}
+                      type="text"
+                      disabled={locked}
+                      value={val}
+                      onChange={(e) => setAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))}
+                      placeholder={meta.placeholder}
+                      className="inline-block w-44 px-3 py-1 mx-1.5 rounded-xl border-2 border-[#0F5132] bg-emerald-50/90 text-[#0F5132] font-extrabold text-sm text-center shadow-xs focus:outline-none focus:bg-white"
+                    />
+                  ) : (
+                    <React.Fragment key={sIdx}>{seg}</React.Fragment>
+                  )
+                )
+              ) : (
+                <>
+                  <p className="mb-2">{primaryBn}</p>
+                  <input
+                    type="text"
+                    disabled={locked}
+                    value={val}
+                    onChange={(e) => setAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))}
+                    placeholder={meta.placeholder}
+                    className={`${inputCls} bg-white font-bold`}
+                  />
+                </>
+              )}
+            </div>
+            {showEn && (
+              <p className="text-xs text-slate-600 leading-relaxed">
+                {q.promptEn!.replace(/_{2,}/g, val.trim() ? `[ ${val.trim()} ]` : "[ ______ ]")}
+              </p>
+            )}
           </div>
-        ) : cat === "one_word" ? (
-          <div className="p-3 rounded-xl bg-white border border-slate-200 space-y-1.5">
-            <label className="text-[11px] font-bold text-slate-700 block">
-              🔤 এক শব্দে / সংক্ষিপ্ত পরিভাষায় উত্তর লিখুন:
-            </label>
-            <input
-              type="text"
-              disabled={locked}
-              value={val}
-              onChange={(e) => setAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))}
-              placeholder={meta.placeholder}
-              className={`${inputCls} font-semibold`}
-            />
+        ) : (
+          <div className="space-y-1">
+            <p className="text-base font-bold text-slate-900 leading-relaxed">{primaryBn}</p>
+            {showEn && <p className="text-xs text-slate-600 leading-relaxed">{q.promptEn}</p>}
           </div>
-        ) : cat === "true_false" ? (
-          <div className="grid grid-cols-2 gap-2.5">
+        )}
+
+        {cat === "one_word" && (
+          <input
+            type="text"
+            disabled={locked}
+            value={val}
+            onChange={(e) => setAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))}
+            placeholder={meta.placeholder}
+            className={`${inputCls} bg-[#F8F7F4] py-3 text-sm font-bold border-slate-300`}
+          />
+        )}
+
+        {cat === "true_false" && (
+          <div className="grid grid-cols-2 gap-3">
             {[
               { value: "True", label: "✓ সত্য (True)" },
               { value: "False", label: "✗ মিথ্যা (False)" },
             ].map((tf) => {
-              const normVal = val.trim().toLowerCase();
-              const isChosen =
+              const norm = val.trim().toLowerCase();
+              const chosen =
                 tf.value === "True"
-                  ? normVal === "true" || normVal === "সত্য"
-                  : normVal === "false" || normVal === "মিথ্যা";
+                  ? norm === "true" || norm === "সত্য"
+                  : norm === "false" || norm === "মিথ্যা";
               return (
                 <button
                   key={tf.value}
                   type="button"
                   disabled={locked}
                   onClick={() => setAnswers((prev) => ({ ...prev, [q.id]: tf.value }))}
-                  className={`px-4 py-2.5 rounded-xl border text-xs font-bold transition ${
+                  className={`py-3.5 px-4 rounded-2xl border-2 text-sm font-extrabold transition ${
                     locked ? "opacity-80 cursor-not-allowed" : "cursor-pointer"
                   } ${
-                    isChosen
-                      ? "bg-[#0F5132] border-[#0F5132] text-white shadow-xs"
-                      : "bg-white border-slate-200 hover:bg-slate-100 text-slate-800"
+                    chosen
+                      ? "bg-[#0F5132] border-[#0F5132] text-white shadow-sm"
+                      : "bg-[#F8F7F4] border-slate-200 hover:border-emerald-300 text-slate-800"
                   }`}
                 >
                   {tf.label}
@@ -694,139 +898,210 @@ export default function WebPracticeAndLive({
               );
             })}
           </div>
-        ) : cat === "matching" ? (
+        )}
+
+        {cat === "matching" &&
           (() => {
             const leftItems = extractMatchingItems(q);
             const rightChoices = (q.options.length > 0 ? q.options : ["(a)", "(b)", "(c)", "(d)"]).map(
               (o, i) => extractOptionKey(o, i)
             );
             const pairMap = parseMatchingAnswerMap(val);
+
             return (
-              <div className="space-y-3 p-3.5 rounded-xl bg-white border border-slate-200">
-                {/* Right Column Choices Reference */}
-                <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200/80 space-y-1">
-                  <p className="text-[11px] font-bold text-slate-700">
-                    ডান কলামের বিকল্পসমূহ (প্রতিটি নম্বরের পাশে সঠিক অক্ষরটি বেছে নিন):
-                  </p>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5 text-xs">
-                    {rightChoices.map((rc) => (
-                      <div key={rc.key} className="flex items-start gap-1.5 text-slate-800">
-                        <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-[#0F5132] font-extrabold text-[11px] uppercase">
-                          {rc.key}
-                        </span>
-                        <span>{rc.cleanText}</span>
-                      </div>
-                    ))}
+              <div className="space-y-3 p-4 rounded-2xl bg-[#F8F7F4] border border-slate-200">
+                <p className="text-xs font-bold text-slate-600">
+                  নির্দেশনা: বাম পাশের যেকোনো নম্বরে ক্লিক করে ডান পাশের সঠিক কার্ডে ক্লিক করুন (অথবা সরাসরি অক্ষর বাটনে চাপুন):
+                </p>
+
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-center">
+                  {/* Left Items */}
+                  <div className="lg:col-span-5 space-y-2">
+                    {leftItems.map((it) => {
+                      const isFocused = activeMatchingLeft === it.num;
+                      const paired = pairMap[it.num];
+                      return (
+                        <button
+                          key={it.num}
+                          type="button"
+                          disabled={locked}
+                          onClick={() => setActiveMatchingLeft(it.num)}
+                          className={`w-full flex items-center justify-between gap-2 p-3 rounded-xl border text-left text-xs transition cursor-pointer ${
+                            isFocused
+                              ? "border-2 border-[#0F5132] bg-emerald-50 font-bold text-slate-900"
+                              : "border-slate-200 bg-white text-slate-800"
+                          }`}
+                        >
+                          <span className="flex items-center gap-2">
+                            <span className="w-6 h-6 rounded-lg bg-slate-200 text-slate-900 font-extrabold flex items-center justify-center shrink-0">
+                              {it.num}
+                            </span>
+                            <span>{it.label}</span>
+                          </span>
+                          {paired && (
+                            <span className="px-2 py-0.5 rounded-full bg-[#0F5132] text-white font-extrabold uppercase shrink-0">
+                              {it.num} → {paired.toUpperCase()}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Center Visual Connector Pills */}
+                  <div className="lg:col-span-2 flex lg:flex-col flex-wrap justify-center items-center gap-2">
+                    {leftItems.map((it, idx) => {
+                      const paired = pairMap[it.num];
+                      return (
+                        <div
+                          key={it.num}
+                          className={`px-3 py-1 rounded-full text-xs font-extrabold tracking-wide shadow-2xs ${
+                            paired
+                              ? idx % 2 === 0
+                                ? "bg-[#0F5132] text-white"
+                                : "bg-amber-600 text-white"
+                              : "bg-slate-200 text-slate-500"
+                          }`}
+                        >
+                          {it.num} → {paired ? paired.toUpperCase() : "?"}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Right Choices */}
+                  <div className="lg:col-span-5 space-y-2">
+                    {rightChoices.map((rc) => {
+                      const usedBy = Object.entries(pairMap)
+                        .filter(([, v]) => v === rc.key)
+                        .map(([k]) => k);
+                      return (
+                        <button
+                          key={rc.key}
+                          type="button"
+                          disabled={locked}
+                          onClick={() => {
+                            const targetLeft = activeMatchingLeft || leftItems[0]?.num || "1";
+                            const nextMap = { ...pairMap, [targetLeft]: rc.key };
+                            setAnswers((prev) => ({
+                              ...prev,
+                              [q.id]: serializeMatchingAnswerMap(leftItems, nextMap),
+                            }));
+                            // Auto-advance focus to next unpaired left item
+                            const nextUnpaired = leftItems.find(
+                              (li) => li.num !== targetLeft && !nextMap[li.num]
+                            );
+                            if (nextUnpaired) setActiveMatchingLeft(nextUnpaired.num);
+                          }}
+                          className={`w-full flex items-center justify-between gap-2 p-3 rounded-xl border text-left text-xs transition cursor-pointer ${
+                            usedBy.length > 0
+                              ? "border-emerald-300 bg-emerald-50/60 font-semibold text-slate-900"
+                              : "border-slate-200 bg-white hover:border-emerald-300 text-slate-800"
+                          }`}
+                        >
+                          <span className="flex items-center gap-2">
+                            <span className="w-6 h-6 rounded-lg bg-slate-200 text-slate-900 font-extrabold uppercase flex items-center justify-center shrink-0">
+                              {rc.key}
+                            </span>
+                            <span>{rc.cleanText}</span>
+                          </span>
+                          {usedBy.length > 0 && (
+                            <span className="text-[11px] font-extrabold text-[#0F5132] shrink-0">
+                              #{usedBy.join(",")}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
-
-                {/* Interactive Row-by-Row Pair Matcher */}
-                <div className="space-y-2">
-                  {leftItems.map((item) => {
-                    const pickedKey = pairMap[item.num] ?? "";
-                    return (
-                      <div
-                        key={item.num}
-                        className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg border border-slate-200/90 bg-slate-50/60"
-                      >
-                        <div className="text-xs font-semibold text-slate-900 flex-1 min-w-[180px]">
-                          <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-slate-800 text-white text-[11px] font-bold mr-2">
-                            {item.num}
-                          </span>
-                          {item.label}
-                        </div>
-                        <div className="flex items-center gap-1.5">
-                          {rightChoices.map((rc) => {
-                            const active = pickedKey === rc.key;
-                            return (
-                              <button
-                                key={rc.key}
-                                type="button"
-                                disabled={locked}
-                                onClick={() => {
-                                  const nextMap = { ...pairMap, [item.num]: rc.key };
-                                  const encoded = serializeMatchingAnswerMap(leftItems, nextMap);
-                                  setAnswers((prev) => ({ ...prev, [q.id]: encoded }));
-                                }}
-                                className={`w-8 h-8 rounded-lg border text-xs font-extrabold uppercase transition ${
-                                  locked ? "opacity-80 cursor-not-allowed" : "cursor-pointer"
-                                } ${
-                                  active
-                                    ? "bg-[#0F5132] border-[#0F5132] text-white shadow-xs"
-                                    : "bg-white border-slate-300 hover:bg-emerald-50 text-slate-700"
-                                }`}
-                              >
-                                {rc.key}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-
-                <p className="text-[11px] text-slate-500 font-medium">
-                  আপনার মিলকরণ উত্তর:{" "}
-                  <strong className="text-[#0F5132]">{val || "এখনো নির্বাচন করা হয়নি"}</strong>
-                </p>
               </div>
             );
-          })()
-        ) : q.options.length > 0 ? (
-          /* MCQ (Section C) */
-          <div className="space-y-1.5">
-            {q.options.map((opt, oIdx) => {
+          })()}
+
+        {cat === "mcq" && displayOptions.length > 0 && (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            {displayOptions.map((opt, oIdx) => {
               const letter = String.fromCharCode(65 + oIdx);
               const selected = val === opt;
               return (
-                <label
+                <button
                   key={oIdx}
-                  className={`flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl border text-xs transition ${
+                  type="button"
+                  disabled={locked}
+                  onClick={() => setAnswers((prev) => ({ ...prev, [q.id]: opt }))}
+                  className={`flex items-center gap-3 p-3.5 rounded-2xl border-2 text-left text-xs transition ${
                     locked ? "opacity-85 cursor-not-allowed" : "cursor-pointer"
                   } ${
                     selected
-                      ? "bg-emerald-50 border-[#0F5132] font-bold text-[#0F5132]"
-                      : "bg-white border-slate-200 hover:bg-slate-100 text-slate-800"
+                      ? "bg-emerald-50 border-[#0F5132] font-bold text-[#0F5132] shadow-2xs"
+                      : "bg-[#F8F7F4] border-slate-200 hover:border-emerald-300 text-slate-800"
                   }`}
                 >
-                  <input
-                    type="radio"
-                    name={`q-${q.id}`}
-                    disabled={locked}
-                    checked={selected}
-                    onChange={() => setAnswers((prev) => ({ ...prev, [q.id]: opt }))}
-                  />
                   <span
-                    className={`inline-flex items-center justify-center w-5 h-5 rounded-md text-[11px] font-extrabold ${
-                      selected ? "bg-[#0F5132] text-white" : "bg-slate-100 text-slate-700"
+                    className={`w-7 h-7 rounded-xl flex items-center justify-center text-xs font-extrabold shrink-0 ${
+                      selected ? "bg-[#0F5132] text-white" : "bg-white border border-slate-300 text-slate-700"
                     }`}
                   >
                     {letter}
                   </span>
-                  <span className="flex-1">{opt}</span>
-                </label>
+                  <span className="leading-snug">{opt}</span>
+                </button>
               );
             })}
           </div>
-        ) : (
-          /* Open / Analytical Questions (Sections F–J) */
-          <textarea
-            rows={4}
-            disabled={locked}
-            value={val}
-            onChange={(e) => setAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))}
-            placeholder={meta.placeholder}
-            className={`${inputCls} bg-white`}
-          />
         )}
 
-        {/* Answer Key & Model Points Unlock Box */}
+        {!q.isAutoScored && (
+          <div className="space-y-1.5">
+            <textarea
+              rows={4}
+              disabled={locked}
+              value={val}
+              onChange={(e) => setAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))}
+              placeholder={meta.placeholder}
+              className={`${inputCls} bg-[#F8F7F4] text-sm`}
+            />
+            <p className="text-[11px] text-slate-500 text-right">
+              শব্দ সংখ্যা: {val.trim() ? val.trim().split(/\s+/).length : 0}
+            </p>
+          </div>
+        )}
+
+        {/* Instant Per-Question Feedback Banner (Mode 1) */}
+        {instantRes && !instantRes.locked && !isSubmitted && (
+          <div
+            className={`p-3.5 rounded-2xl border text-xs space-y-1 ${
+              instantRes.is_correct
+                ? "bg-emerald-50 border-emerald-300 text-emerald-950"
+                : "bg-amber-50 border-amber-300 text-amber-950"
+            }`}
+          >
+            <p className="font-extrabold text-sm">
+              {!instantRes.is_auto_scored
+                ? "💡 আপনার বিশ্লেষণী খসড়া নোট করা হয়েছে (চূড়ান্ত জমা দিলে মেন্টর মূল্যায়ন করবেন)"
+                : instantRes.is_correct
+                ? `✅ সঠিক উত্তর! (+${instantRes.awarded_marks}/${instantRes.max_marks})`
+                : `💡 সঠিক উত্তর: ${instantRes.correct_answer.replace(/\|/g, " অথবা ")}`}
+            </p>
+            {instantRes.explanation_bn && <p className="leading-relaxed">{instantRes.explanation_bn}</p>}
+            {instantRes.model_points?.length > 0 && (
+              <ul className="list-disc pl-4 space-y-0.5 pt-1">
+                {instantRes.model_points.map((mp, idx) => (
+                  <li key={idx}>{mp}</li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+
+        {/* Unlocked Answer Key after Submit (Only when Answer Key is Released!) */}
         {isSubmitted &&
+          isAnswerReleased &&
           (q.correctAnswer || q.explanationBn || q.explanationEn || q.modelPoints.length > 0) && (
-            <div className="mt-2 p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs space-y-1.5">
-              <p className="font-bold text-emerald-950 flex items-center gap-1">
-                <KeyRound className="w-3.5 h-3.5 text-[#0F5132]" /> আনলককৃত আদর্শ উত্তর ও ব্যাখ্যা:
+            <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-xs space-y-1.5">
+              <p className="font-extrabold text-emerald-950 flex items-center gap-1.5">
+                <KeyRound className="w-3.5 h-3.5 text-[#0F5132]" /> আদর্শ উত্তর ও ব্যাখ্যা:
               </p>
               {q.correctAnswer && (
                 <p className="text-emerald-900">
@@ -839,20 +1114,33 @@ export default function WebPracticeAndLive({
                 <p className="text-slate-600 italic">{q.explanationEn}</p>
               )}
               {q.modelPoints.length > 0 && (
-                <div className="space-y-0.5">
-                  <p className="font-semibold text-emerald-950">মেন্টর মূল্যায়ন নির্দেশিকা (Model Points):</p>
-                  <ul className="list-disc pl-4 text-slate-700 space-y-0.5">
-                    {q.modelPoints.map((mp, mIdx) => (
-                      <li key={mIdx}>{mp}</li>
-                    ))}
-                  </ul>
-                </div>
+                <ul className="list-disc pl-4 text-slate-700 space-y-0.5">
+                  {q.modelPoints.map((mp, mIdx) => (
+                    <li key={mIdx}>{mp}</li>
+                  ))}
+                </ul>
               )}
             </div>
           )}
       </div>
     );
   };
+
+  const sectionDonePct =
+    activeChapter && activeChapter.sections.length > 0
+      ? Math.round((checkedSections.length / activeChapter.sections.length) * 100)
+      : isSubmitted || currentProgress?.status === "Reading Completed"
+      ? 100
+      : 75;
+
+  const modeBadgeLabel =
+    quizMode === "instant_per_question"
+      ? "⚡ কুইজ মোড: সাথে সাথে উত্তর দেখা যাবে (Instant Feedback)"
+      : quizMode === "instant_on_submit"
+      ? "📊 কুইজ মোড: সাবমিটের সাথে সাথে ফলাফল (Instant Exam)"
+      : isAnswerReleased
+      ? "🔓 কুইজ মোড: উত্তরপত্র প্রকাশিত হয়েছে"
+      : "🔒 কুইজ মোড: উত্তর পরে পাবলিশ হবে (Locked Exam)";
 
   return (
     <div className="space-y-5">
@@ -866,7 +1154,7 @@ export default function WebPracticeAndLive({
               subTab === "practice" ? "bg-white text-[#0F5132] shadow-sm font-bold" : "text-slate-600"
             }`}
           >
-            <ClipboardCheck className="w-4 h-4" /> অনুশীলন, কুইজ ও উত্তরপত্র
+            <ClipboardCheck className="w-4 h-4" /> এক্সারসাইজ স্টুডিও ২.০
           </button>
           <button
             type="button"
@@ -875,7 +1163,7 @@ export default function WebPracticeAndLive({
               subTab === "live" ? "bg-white text-[#0F5132] shadow-sm font-bold" : "text-slate-600"
             }`}
           >
-            <Video className="w-4 h-4" /> ইন-ব্রাউজার লাইভ সেশন রুম
+            <Video className="w-4 h-4" /> লাইভ সেশন রুম
           </button>
         </div>
 
@@ -937,17 +1225,17 @@ export default function WebPracticeAndLive({
       {subTab === "practice" ? (
         !activeChapter ? (
           <Empty>এই বইয়ে এখনো কোনো অনুশীলনী যুক্ত করা হয়নি।</Empty>
-        ) : (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-            {/* LEFT: Section Checklist + Score Summary + Self-Ratings */}
-            <div className="lg:col-span-4 space-y-4">
-              <Card className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-sm font-bold text-slate-900">📋 পাঠের ধাপ ও স্ব-ঘোষণা</h3>
-                  <Pill tone={isSubmitted ? "emerald" : "amber"}>
-                    {currentProgress?.status ?? "Not Started"}
-                  </Pill>
-                </div>
+        ) : stageScreen === "launchpad" ? (
+          /* =================================================================
+             SCREEN 1: EXERCISE STUDIO 2.0 LAUNCHPAD (MOCKUP 1)
+             ================================================================= */
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+            {/* Left Column: Reading Section Checklist + Circular Progress Ring */}
+            <Card className="lg:col-span-4 flex flex-col justify-between space-y-4">
+              <div className="space-y-3">
+                <h3 className="text-base font-extrabold text-slate-900">
+                  পাঠের ধাপ ও চেকলিস্ট
+                </h3>
 
                 {activeChapter.sections.length > 0 ? (
                   <div className="space-y-2">
@@ -956,7 +1244,7 @@ export default function WebPracticeAndLive({
                       return (
                         <label
                           key={sec.id}
-                          className="flex items-start gap-2.5 p-2.5 rounded-xl bg-slate-50 border border-slate-200/80 text-xs cursor-pointer"
+                          className="flex items-center gap-2.5 p-2.5 rounded-xl bg-[#F8F7F4] border border-slate-200/80 text-xs cursor-pointer"
                         >
                           <input
                             type="checkbox"
@@ -966,9 +1254,9 @@ export default function WebPracticeAndLive({
                                 e.target.checked ? [...prev, sec.id] : prev.filter((x) => x !== sec.id)
                               );
                             }}
-                            className="mt-0.5"
+                            className="w-4 h-4 accent-[#0F5132]"
                           />
-                          <span className={checked ? "line-through text-slate-500" : "text-slate-800 font-medium"}>
+                          <span className={checked ? "line-through text-slate-500" : "text-slate-900 font-semibold"}>
                             {sec.title}
                           </span>
                         </label>
@@ -976,199 +1264,650 @@ export default function WebPracticeAndLive({
                     })}
                   </div>
                 ) : (
-                  <p className="text-xs text-slate-600">
-                    পুরো অধ্যায়টি মনোযোগ দিয়ে পড়া শেষ হলে নিচের বাটনে ক্লিক করে পড়া সম্পন্ন ঘোষণা করুন।
-                  </p>
-                )}
-
-                <div className="flex flex-col gap-2 pt-1">
-                  <Btn
-                    variant="ghost"
-                    busy={busyStage}
-                    onClick={() => declareStage("Reading in Progress")}
-                    className="w-full justify-center"
-                  >
-                    পাঠ চলমান সংরক্ষণ করুন
-                  </Btn>
-                  <Btn
-                    busy={busyStage}
-                    onClick={() => declareStage("Reading Completed")}
-                    className="w-full justify-center"
-                  >
-                    <CheckCircle2 className="w-4 h-4 mr-1.5" /> পড়া সম্পন্ন ঘোষণা করুন
-                  </Btn>
-                </div>
-              </Card>
-
-              {/* Score Summary Box */}
-              <Card className="space-y-2.5 bg-emerald-50/50 border-emerald-200">
-                <h3 className="text-sm font-bold text-emerald-950">📊 মূল্যায়ন ও নম্বর কাঠামো</h3>
-                <div className="grid grid-cols-2 gap-2 text-xs">
-                  <div className="p-2.5 rounded-lg bg-white border border-emerald-200">
-                    <p className="text-slate-500">অটো-স্কোর (অংশ A–E)</p>
-                    <p className="text-lg font-bold text-[#0F5132]">
-                      {currentProgress ? `${currentProgress.autoScore} / ${autoMaxMarks}` : `— / ${autoMaxMarks}`}
-                    </p>
-                  </div>
-                  <div className="p-2.5 rounded-lg bg-white border border-emerald-200">
-                    <p className="text-slate-500">মেন্টর স্কোর (অংশ F–J)</p>
-                    <p className="text-lg font-bold text-[#0F5132]">
-                      {currentProgress?.supervisorScore != null
-                        ? `${currentProgress.supervisorScore} / ${openMaxMarks}`
-                        : openMaxMarks > 0
-                        ? `অপেক্ষমাণ (${openMaxMarks})`
-                        : "—"}
-                    </p>
-                  </div>
-                </div>
-                <p className="text-[11px] text-slate-600 font-medium">
-                  মোট পূর্ণমান: <strong>{activeChapter.totalMarks}</strong> • পাস নম্বর:{" "}
-                  <strong>{activeChapter.passMarks}</strong> • উত্তর দেওয়া হয়েছে:{" "}
-                  <strong>
-                    {answeredCount}/{activeChapter.questions.length}
-                  </strong>
-                </p>
-              </Card>
-
-              {/* Confidence Calibration */}
-              <Card className="space-y-3">
-                <h3 className="text-sm font-bold text-slate-900">⭐ শিখনফল আত্মমূল্যায়ন (LO Calibration)</h3>
-                <p className="text-xs text-slate-600">
-                  এই অধ্যায়ের শিখনফলগুলো আপনি কতটুকু আয়ত্ত করতে পেরেছেন (১–৫ তারকা)?
-                </p>
-                {(activeChapter.learningOutcomes.length > 0
-                  ? activeChapter.learningOutcomes
-                  : ["মূল তাত্ত্বিক ধারণা", "প্রমাণ ও উদাহরণ বিশ্লেষণ", "নিজের ভাষায় সমালোচনা"]
-                ).map((outcome, idx) => {
-                  const val = ratings[idx] ?? 4;
-                  return (
-                    <div key={idx} className="space-y-1 text-xs p-2 rounded-lg bg-slate-50 border border-slate-200/70">
-                      <p className="text-slate-800 font-medium leading-snug">{outcome}</p>
-                      <div className="flex gap-1">
-                        {[1, 2, 3, 4, 5].map((star) => (
-                          <button
-                            key={star}
-                            type="button"
-                            onClick={() => {
-                              const next = [...ratings];
-                              next[idx] = star;
-                              setRatings(next);
-                            }}
-                            className={`p-1 rounded cursor-pointer ${
-                              star <= val ? "text-amber-500" : "text-slate-300"
-                            }`}
-                          >
-                            <Star className="w-4 h-4 fill-current" />
-                          </button>
-                        ))}
-                      </div>
+                  <div className="space-y-2 text-xs text-slate-700">
+                    <div className="flex items-center gap-2 p-2.5 rounded-xl bg-[#F8F7F4] border border-slate-200/80 font-semibold">
+                      <CheckCircle2 className="w-4 h-4 text-[#0F5132]" /> মূল অধ্যায় পাঠ ও নোট গ্রহণ
                     </div>
+                    <div className="flex items-center gap-2 p-2.5 rounded-xl bg-[#F8F7F4] border border-slate-200/80 font-semibold">
+                      <CheckCircle2 className="w-4 h-4 text-[#0F5132]" /> পরিভাষা ও সারসংক্ষেপ পর্যালোচনা
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* SVG Progress Ring */}
+              <div className="flex flex-col items-center py-2 space-y-3">
+                <div className="relative w-28 h-28 flex items-center justify-center">
+                  <svg className="w-28 h-28 -rotate-90" viewBox="0 0 100 100">
+                    <circle cx="50" cy="50" r="40" stroke="#E2E8F0" strokeWidth="9" fill="none" />
+                    <circle
+                      cx="50"
+                      cy="50"
+                      r="40"
+                      stroke="#D97706"
+                      strokeWidth="9"
+                      strokeLinecap="round"
+                      strokeDasharray={`${(sectionDonePct / 100) * 251.2} 251.2`}
+                      fill="none"
+                    />
+                  </svg>
+                  <span className="absolute text-xl font-extrabold text-slate-900">{sectionDonePct}%</span>
+                </div>
+
+                <Btn
+                  variant="ghost"
+                  busy={busyStage}
+                  onClick={() => declareStage("Reading Completed")}
+                  className="w-full justify-center text-xs"
+                >
+                  <CheckCircle2 className="w-4 h-4 mr-1.5 text-[#0F5132]" /> পড়া সম্পন্ন ঘোষণা করুন
+                </Btn>
+              </div>
+            </Card>
+
+            {/* Right Column: Main Chapter Exercise Launchpad Hero Card */}
+            <Card className="lg:col-span-8 flex flex-col justify-between space-y-5">
+              <div className="space-y-3">
+                <div>
+                  <p className="text-xs font-bold text-slate-500 uppercase tracking-wide">
+                    অধ্যায় {activeChapter.chapterNo} • {activeBook?.title}
+                  </p>
+                  <h2 className="text-2xl font-extrabold text-slate-900 mt-0.5">
+                    {activeChapter.title}
+                  </h2>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-extrabold ${
+                      quizMode === "delayed_publish" && !isAnswerReleased
+                        ? "bg-amber-600 text-white"
+                        : "bg-[#0F5132] text-white"
+                    }`}
+                  >
+                    {modeBadgeLabel}
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-bold bg-[#F8F7F4] border border-slate-300 text-slate-800">
+                    <Clock className="w-3.5 h-3.5 text-slate-600" />
+                    সময়সীমা:{" "}
+                    {(activeChapter.quizTimeLimitMinutes ?? 0) > 0
+                      ? `${activeChapter.quizTimeLimitMinutes} মিনিট`
+                      : "সময়সীমাহীন"}{" "}
+                    • পূর্ণমান: {activeChapter.totalMarks} (পাস {activeChapter.passMarks})
+                  </span>
+                </div>
+
+                {/* 6 Pastel Question Type Breakdown Cards */}
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-1">
+                  <div className="p-3.5 rounded-2xl bg-amber-100/80 border border-amber-200/80 flex items-center gap-2.5">
+                    <span className="text-lg">✏️</span>
+                    <div>
+                      <p className="text-xs font-extrabold text-slate-900">শূন্যস্থান {categoryStats.fill_blank.q}টি</p>
+                      <p className="text-[11px] text-slate-600">মান: {categoryStats.fill_blank.marks}</p>
+                    </div>
+                  </div>
+                  <div className="p-3.5 rounded-2xl bg-emerald-100/80 border border-emerald-200/80 flex items-center gap-2.5">
+                    <span className="text-lg">🔤</span>
+                    <div>
+                      <p className="text-xs font-extrabold text-slate-900">এক কথায় {categoryStats.one_word.q}টি</p>
+                      <p className="text-[11px] text-slate-600">মান: {categoryStats.one_word.marks}</p>
+                    </div>
+                  </div>
+                  <div className="p-3.5 rounded-2xl bg-violet-100/80 border border-violet-200/80 flex items-center gap-2.5">
+                    <span className="text-lg">🔘</span>
+                    <div>
+                      <p className="text-xs font-extrabold text-slate-900">MCQ {categoryStats.mcq.q}টি</p>
+                      <p className="text-[11px] text-slate-600">মান: {categoryStats.mcq.marks}</p>
+                    </div>
+                  </div>
+                  <div className="p-3.5 rounded-2xl bg-rose-100/80 border border-rose-200/80 flex items-center gap-2.5">
+                    <span className="text-lg">⚖️</span>
+                    <div>
+                      <p className="text-xs font-extrabold text-slate-900">সত্য/মিথ্যা {categoryStats.true_false.q}টি</p>
+                      <p className="text-[11px] text-slate-600">মান: {categoryStats.true_false.marks}</p>
+                    </div>
+                  </div>
+                  <div className="p-3.5 rounded-2xl bg-pink-100/80 border border-pink-200/80 flex items-center gap-2.5">
+                    <span className="text-lg">🔗</span>
+                    <div>
+                      <p className="text-xs font-extrabold text-slate-900">মিলকরণ {categoryStats.matching.marks} নম্বর</p>
+                      <p className="text-[11px] text-slate-600">প্রশ্ন: {categoryStats.matching.q}টি</p>
+                    </div>
+                  </div>
+                  <div className="p-3.5 rounded-2xl bg-sky-100/80 border border-sky-200/80 flex items-center gap-2.5">
+                    <span className="text-lg">📝</span>
+                    <div>
+                      <p className="text-xs font-extrabold text-slate-900">বিশ্লেষণী {categoryStats.open.q}টি</p>
+                      <p className="text-[11px] text-slate-600">মান: {categoryStats.open.marks}</p>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* View Mode Switch + Primary Launch CTA */}
+              <div className="space-y-3 pt-2 border-t border-slate-100">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-semibold text-slate-600">প্রদর্শনের ধরন নির্বাচন করুন:</span>
+                  <div className="inline-flex rounded-xl bg-[#F8F7F4] p-1 border border-slate-200">
+                    <button
+                      type="button"
+                      onClick={() => setViewMode("card")}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-bold cursor-pointer ${
+                        viewMode === "card" ? "bg-[#0F5132] text-white" : "text-slate-700"
+                      }`}
+                    >
+                      <LayoutGrid className="w-3.5 h-3.5" /> কার্ড প্লেয়ার
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setViewMode("sheet")}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-bold cursor-pointer ${
+                        viewMode === "sheet" ? "bg-[#0F5132] text-white" : "text-slate-700"
+                      }`}
+                    >
+                      <ListChecks className="w-3.5 h-3.5" /> এক্সাম শিট ভিউ
+                    </button>
+                  </div>
+                </div>
+
+                {questions.length === 0 ? (
+                  <Empty>এই অধ্যায়ে এখনো কোনো অনুশীলনী প্রশ্ন যুক্ত করা হয়নি।</Empty>
+                ) : (
+                  <div className="flex flex-wrap gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => startExercisePlayer(false)}
+                      className="flex-1 py-3.5 px-6 rounded-2xl bg-[#0F5132] hover:bg-emerald-900 text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-sm cursor-pointer transition"
+                    >
+                      <Play className="w-4 h-4 fill-current" />
+                      {isSubmitted
+                        ? "প্রশ্নপত্র ও আপনার উত্তরগুলো দেখুন"
+                        : answeredCount > 0
+                        ? `অনুশীলনী চালিয়ে যান (${answeredCount}/${questions.length} সম্পন্ন)`
+                        : "ইন্টারেক্টিভ অনুশীলনী শুরু করুন"}
+                    </button>
+                    {isSubmitted && (
+                      <button
+                        type="button"
+                        onClick={() => setStageScreen("result")}
+                        className="py-3.5 px-5 rounded-2xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-sm flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <Trophy className="w-4 h-4" /> ফলাফল দেখুন
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            </Card>
+          </div>
+        ) : stageScreen === "player" ? (
+          /* =================================================================
+             SCREEN 2: STEP-BY-STEP INTERACTIVE CARD PLAYER & SHEET VIEW (MOCKUP 2)
+             ================================================================= */
+          <div className="space-y-4">
+            {/* Top Palette + View Switch + Timer Bar */}
+            <Card className="p-3.5 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setStageScreen(isSubmitted ? "result" : "launchpad")}
+                  className="px-2.5 py-1.5 rounded-xl border border-slate-200 hover:bg-slate-100 text-xs font-bold text-slate-700 inline-flex items-center gap-1 cursor-pointer mr-1"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" /> লঞ্চপ্যাড
+                </button>
+                {questions.map((q, idx) => {
+                  const isCur = viewMode === "card" && idx === currentIdx;
+                  const isFlagged = Boolean(flaggedIds[q.id]);
+                  const hasAns = Boolean((answers[q.id] ?? "").trim());
+                  return (
+                    <button
+                      key={q.id}
+                      type="button"
+                      onClick={() => {
+                        setViewMode("card");
+                        setCurrentIdx(idx);
+                      }}
+                      className={`h-8 min-w-9 px-2.5 rounded-xl text-xs font-extrabold transition cursor-pointer inline-flex items-center justify-center gap-1 ${
+                        isCur
+                          ? "bg-[#0F5132] text-white shadow-xs ring-2 ring-emerald-300"
+                          : isFlagged
+                          ? "bg-amber-500 text-white"
+                          : hasAns
+                          ? "bg-emerald-600 text-white"
+                          : "bg-slate-200/80 text-slate-700 hover:bg-slate-300"
+                      }`}
+                    >
+                      {hasAns && !isCur && !isFlagged ? "✓ " : ""}
+                      {q.questionNo}
+                      {isFlagged ? " 🚩" : ""}
+                    </button>
                   );
                 })}
-                <Btn variant="ghost" busy={savingRatings} onClick={saveSelfRatings} className="w-full justify-center">
-                  রেটিং সংরক্ষণ করুন
-                </Btn>
-              </Card>
-            </div>
+              </div>
 
-            {/* RIGHT: Full 10-Type SPARC Template Exercise Sheet */}
-            <div className="lg:col-span-8 space-y-4">
-              <Card className="space-y-5">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
-                  <div>
-                    <h2 className="text-base font-bold text-slate-900">
-                      📝 অধ্যায় {activeChapter.chapterNo}: {activeChapter.title} ({activeChapter.questions.length}টি প্রশ্ন)
-                    </h2>
-                    <p className="text-xs text-slate-500">
-                      অংশ A–E (শূন্যস্থান, এক কথায়, MCQ, সত্য/মিথ্যা ও মিলকরণ) তাৎক্ষণিক অটো-মূল্যায়িত এবং অংশ F–J মেন্টর কর্তৃক মূল্যায়িত।
-                    </p>
+              <div className="flex items-center gap-2">
+                <div className="inline-flex rounded-xl bg-slate-100 p-1 text-xs font-bold">
+                  <button
+                    type="button"
+                    onClick={() => setViewMode("card")}
+                    className={`px-2.5 py-1 rounded-lg cursor-pointer ${
+                      viewMode === "card" ? "bg-[#0F5132] text-white" : "text-slate-600"
+                    }`}
+                  >
+                    🎯 কার্ড ভিউ
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewMode("sheet")}
+                    className={`px-2.5 py-1 rounded-lg cursor-pointer ${
+                      viewMode === "sheet" ? "bg-[#0F5132] text-white" : "text-slate-600"
+                    }`}
+                  >
+                    📄 শিট ভিউ
+                  </button>
+                </div>
+
+                {remainingTimerSec !== null && (
+                  <span
+                    className={`px-3 py-1.5 rounded-xl border text-xs font-mono font-extrabold inline-flex items-center gap-1.5 ${
+                      remainingTimerSec <= 60
+                        ? "bg-red-100 border-red-300 text-red-900 animate-pulse"
+                        : "bg-amber-100/80 border-amber-300 text-amber-950"
+                    }`}
+                  >
+                    <Clock className="w-3.5 h-3.5" /> {formatSeconds(remainingTimerSec)}
+                  </span>
+                )}
+              </div>
+            </Card>
+
+            {viewMode === "card" && questions[currentIdx] ? (
+              (() => {
+                const activeQ = questions[currentIdx];
+                const isLast = currentIdx === questions.length - 1;
+                const flagged = Boolean(flaggedIds[activeQ.id]);
+                return (
+                  <div className="space-y-3">
+                    {renderInteractiveQuestionCard(activeQ, true)}
+
+                    {/* Bottom Action Bar */}
+                    <Card className="p-3.5 flex flex-wrap items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        disabled={currentIdx === 0}
+                        onClick={() => setCurrentIdx((i) => Math.max(0, i - 1))}
+                        className="px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-40 text-xs font-extrabold text-slate-800 cursor-pointer"
+                      >
+                        ← পূর্ববর্তী
+                      </button>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setFlaggedIds((prev) => ({ ...prev, [activeQ.id]: !prev[activeQ.id] }))
+                          }
+                          className={`px-3.5 py-2 rounded-xl border text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer ${
+                            flagged
+                              ? "bg-amber-100 border-amber-400 text-amber-950"
+                              : "bg-white border-slate-300 text-slate-700 hover:bg-slate-50"
+                          }`}
+                        >
+                          <Flag className="w-3.5 h-3.5" /> {flagged ? "ফ্ল্যাগ সরান" : "পরে দেখব"}
+                        </button>
+
+                        {!isSubmitted && quizMode === "instant_per_question" && (
+                          <Btn
+                            variant="ghost"
+                            busy={checkingInstantQId === activeQ.id}
+                            onClick={() => checkSingleQuestionNow(activeQ, false)}
+                          >
+                            ✓ উত্তর যাচাই করুন
+                          </Btn>
+                        )}
+
+                        {!isLast ? (
+                          <Btn
+                            onClick={() => {
+                              if (
+                                !isSubmitted &&
+                                quizMode === "instant_per_question" &&
+                                !instantFeedbackByQ[activeQ.id] &&
+                                (answers[activeQ.id] ?? "").trim()
+                              ) {
+                                void checkSingleQuestionNow(activeQ, true);
+                              } else {
+                                setCurrentIdx((i) => Math.min(questions.length - 1, i + 1));
+                              }
+                            }}
+                          >
+                            {!isSubmitted &&
+                            quizMode === "instant_per_question" &&
+                            !instantFeedbackByQ[activeQ.id] &&
+                            (answers[activeQ.id] ?? "").trim()
+                              ? "✓ উত্তর যাচাই ও পরবর্তী →"
+                              : "পরবর্তী →"}
+                          </Btn>
+                        ) : !isSubmitted ? (
+                          <Btn busy={submittingQuiz} onClick={() => submitExercises(false)}>
+                            ✅ চূড়ান্ত অনুশীলনী জমা দিন ({answeredCount}/{questions.length})
+                          </Btn>
+                        ) : reattemptMode ? (
+                          <Btn
+                            variant="amber"
+                            busy={submittingQuiz}
+                            onClick={() => submitExercises(true)}
+                          >
+                            🔄 পুনঃচেষ্টা জমা দিন (১/১ সুযোগ)
+                          </Btn>
+                        ) : (
+                          <Btn onClick={() => setStageScreen("result")}>🏆 ফলাফল স্ক্রিনে যান →</Btn>
+                        )}
+                      </div>
+                    </Card>
                   </div>
-
-                  {isSubmitted && !currentProgress?.reattemptUsed && autoQuestions.length > 0 && (
-                    <Btn
-                      variant={reattemptMode ? "ghost" : "amber"}
-                      onClick={() => setReattemptMode((v) => !v)}
-                    >
-                      <RefreshCw className="w-3.5 h-3.5 mr-1" />
-                      {reattemptMode ? "পুনঃচেষ্টা বাতিল করুন" : "অটো-কুইজ পুনঃচেষ্টা (১ বার সুযোগ)"}
+                );
+              })()
+            ) : (
+              /* All-in-One Exam Sheet View */
+              <div className="space-y-4">
+                {questions.map((q) => renderInteractiveQuestionCard(q, true))}
+                <Card className="p-4 flex flex-wrap items-center justify-between gap-3">
+                  <span className="text-xs font-bold text-slate-600">
+                    মোট উত্তর সম্পন্ন: {answeredCount} / {questions.length}টি প্রশ্ন
+                  </span>
+                  {!isSubmitted ? (
+                    <Btn busy={submittingQuiz} onClick={() => submitExercises(false)} className="px-6 py-2.5">
+                      ✅ সম্পূর্ণ অনুশীলনী জমা দিন
                     </Btn>
+                  ) : reattemptMode ? (
+                    <Btn variant="amber" busy={submittingQuiz} onClick={() => submitExercises(true)}>
+                      🔄 পুনঃচেষ্টা জমা দিন
+                    </Btn>
+                  ) : (
+                    <Btn onClick={() => setStageScreen("result")}>🏆 ফলাফল কার্ড দেখুন →</Btn>
+                  )}
+                </Card>
+              </div>
+            )}
+          </div>
+        ) : (
+          /* =================================================================
+             SCREEN 3: DELAYED LOCK RECEIPT vs PUBLISHED ANALYTICS SCORECARD (MOCKUP 3)
+             ================================================================= */
+          <div className="space-y-5">
+            {quizMode === "delayed_publish" && !isAnswerReleased ? (
+              /* LEFT STATE OF MOCKUP 3: DELAYED PUBLISH LOCKED RECEIPT */
+              <Card className="max-w-2xl mx-auto p-8 text-center space-y-4 border-emerald-200">
+                <div className="mx-auto w-16 h-16 rounded-2xl bg-emerald-100 border border-emerald-300 flex items-center justify-center">
+                  <ShieldCheck className="w-9 h-9 text-[#0F5132]" />
+                </div>
+                <h2 className="text-xl font-extrabold text-slate-900">
+                  ✅ আপনার উত্তরপত্র নিরাপদে জমা হয়েছে!
+                </h2>
+                <p className="text-xs font-semibold text-slate-600">
+                  {answeredCount}/{questions.length}টি প্রশ্নের উত্তর সংরক্ষিত • অধ্যায় {activeChapter.chapterNo}:{" "}
+                  {activeChapter.title}
+                </p>
+
+                <div className="p-5 rounded-2xl bg-[#F8F7F4] border border-slate-200 space-y-1.5">
+                  <p className="text-xs font-bold text-slate-700">
+                    ⏳ উত্তরপত্র ও নম্বর প্রকাশিত হবে:
+                  </p>
+                  <p className="text-lg font-extrabold text-[#0F5132]">
+                    {formatCountdownUntil(activeChapter.answerPublishAt, nowTickMs)}
+                  </p>
+                  {activeChapter.answerPublishAt && (
+                    <p className="text-xs text-slate-500">
+                      নির্ধারিত সময়: {shortDate(activeChapter.answerPublishAt)}
+                    </p>
                   )}
                 </div>
 
-                {activeChapter.questions.length === 0 ? (
-                  <Empty>
-                    এই অধ্যায়ে এখনো কোনো অনুশীলনী যোগ করা হয়নি। আপনি পরের ট্যাব থেকে গবেষণা বা ব্যবহারিক কাজ জমা দিতে পারেন, অথবা অন্য অধ্যায় নির্বাচন করুন।
-                  </Empty>
-                ) : (
-                  <div className="space-y-6">
-                    {/* Part I: Auto-Scored Questions (A-E) */}
-                    {autoQuestions.length > 0 && (
-                      <div className="space-y-3">
-                        <div className="flex items-center justify-between bg-emerald-50 border border-emerald-200 rounded-xl px-3.5 py-2">
-                          <span className="text-xs font-extrabold text-[#0F5132]">
-                            ⚡ প্রথম ভাগ (অংশ A–E): স্বয়ংক্রিয়ভাবে মূল্যায়িত প্রশ্ন ({autoQuestions.length}টি)
-                          </span>
-                          <span className="text-xs font-bold text-emerald-900">পূর্ণমান: {autoMaxMarks}</span>
-                        </div>
-                        <div className="space-y-3.5">{autoQuestions.map(renderQuestionCard)}</div>
-                      </div>
-                    )}
+                <div className="inline-block px-4 py-2 rounded-xl bg-slate-100 text-xs font-semibold text-slate-700">
+                  মেন্টর উত্তর পাবলিশ করা মাত্রই এই স্ক্রিনে স্বয়ংক্রিয়ভাবে ফলাফল ও উত্তরপত্র খুলে যাবে
+                </div>
 
-                    {/* Part II: Mentor-Graded Analytical Questions (F-J) */}
-                    {openQuestions.length > 0 && (
-                      <div className="space-y-3">
-                        <div className="flex items-center justify-between bg-sky-50 border border-sky-200 rounded-xl px-3.5 py-2">
-                          <span className="text-xs font-extrabold text-sky-950">
-                            🎓 দ্বিতীয় ভাগ (অংশ F–J): সৃজনশীল ও বিশ্লেষণী প্রশ্ন ({openQuestions.length}টি)
-                          </span>
-                          <span className="text-xs font-bold text-sky-900">পূর্ণমান: {openMaxMarks}</span>
-                        </div>
-                        <div className="space-y-3.5">{openQuestions.map(renderQuestionCard)}</div>
-                      </div>
-                    )}
-
-                    {/* Submit / Locked / Reattempt Footer */}
-                    <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-100">
-                      <span className="text-xs text-slate-600">
-                        {isSubmitted && !reattemptMode ? (
-                          <span className="inline-flex items-center gap-1.5 font-semibold text-[#0F5132]">
-                            <Lock className="w-3.5 h-3.5" /> অনুশীলনী জমাদান সম্পন্ন ও উত্তরপত্র আনলককৃত
-                          </span>
-                        ) : reattemptMode ? (
-                          <span className="font-semibold text-amber-800">
-                            🔄 পুনঃচেষ্টা মোড সক্রিয় — অংশ A–E সংশোধন করে নিচে জমা দিন
-                          </span>
-                        ) : (
-                          <span>
-                            জমা দেওয়ার সাথে সাথে অটো-স্কোর ও লকড উত্তরপত্র আনলক হবে ({answeredCount}/
-                            {activeChapter.questions.length} উত্তর সম্পন্ন)
-                          </span>
-                        )}
-                      </span>
-
-                      {!isSubmitted ? (
-                        <Btn
-                          busy={submittingQuiz}
-                          onClick={() => submitExercises(false)}
-                          className="px-6 py-2.5 text-sm"
-                        >
-                          ✅ অনুশীলনী জমা দিন ও উত্তরপত্র আনলক করুন
+                <div className="pt-2 flex flex-wrap justify-center gap-2">
+                  <Btn variant="ghost" onClick={() => setStageScreen("launchpad")}>
+                    ← লঞ্চপ্যাডে ফিরুন
+                  </Btn>
+                  <Btn variant="ghost" onClick={() => startExercisePlayer(false)}>
+                    জমাকৃত প্রশ্নগুলো দেখুন
+                  </Btn>
+                </div>
+              </Card>
+            ) : (
+              /* RIGHT STATE OF MOCKUP 3: PUBLISHED VISUAL ANALYTICS SCORECARD */
+              <div className="space-y-5">
+                <Card className="p-6 space-y-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                    <div>
+                      <h2 className="text-lg font-extrabold text-slate-900">
+                        🏆 ফলাফল ও অ্যানালিটিক্স স্কোরকার্ড — অধ্যায় {activeChapter.chapterNo}
+                      </h2>
+                      <p className="text-xs text-slate-500">
+                        অটো-স্কোর ও মেন্টর মূল্যায়নের বিস্তারিত বিশ্লেষণ এবং আনলককৃত উত্তরপত্র
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {!currentProgress?.reattemptUsed && autoMaxMarks > 0 && (
+                        <Btn variant="amber" onClick={() => startExercisePlayer(true)}>
+                          <RefreshCw className="w-3.5 h-3.5 mr-1" /> অটো-কুইজ পুনঃচেষ্টা (১ বার সুযোগ)
                         </Btn>
-                      ) : reattemptMode ? (
-                        <Btn
-                          variant="amber"
-                          busy={submittingQuiz}
-                          onClick={() => submitExercises(true)}
-                          className="px-6 py-2.5 text-sm"
-                        >
-                          🔄 পুনঃচেষ্টা জমা দিন (১/১ সুযোগ)
-                        </Btn>
-                      ) : null}
+                      )}
+                      <Btn variant="ghost" onClick={() => setStageScreen("launchpad")}>
+                        লঞ্চপ্যাডে ফিরুন
+                      </Btn>
                     </div>
                   </div>
+
+                  {(() => {
+                    const autoEarned = currentProgress?.autoScore ?? 0;
+                    const mentorEarned = currentProgress?.supervisorScore ?? 0;
+                    const denominator =
+                      currentProgress?.supervisorScore != null
+                        ? activeChapter.totalMarks
+                        : Math.max(autoMaxMarks, 1);
+                    const numerator =
+                      currentProgress?.supervisorScore != null ? autoEarned + mentorEarned : autoEarned;
+                    const scorePct = Math.min(100, Math.round((numerator / Math.max(denominator, 1)) * 100));
+                    const passed =
+                      currentProgress?.supervisorScore != null
+                        ? numerator >= activeChapter.passMarks
+                        : scorePct >= 60;
+
+                    return (
+                      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
+                        {/* Score Ring */}
+                        <div className="lg:col-span-4 flex flex-col items-center justify-center space-y-2">
+                          <div className="relative w-36 h-36 flex items-center justify-center">
+                            <svg className="w-36 h-36 -rotate-90" viewBox="0 0 120 120">
+                              <circle cx="60" cy="60" r="48" stroke="#E2E8F0" strokeWidth="10" fill="none" />
+                              <circle
+                                cx="60"
+                                cy="60"
+                                r="48"
+                                stroke="#0F5132"
+                                strokeWidth="10"
+                                strokeLinecap="round"
+                                strokeDasharray={`${(scorePct / 100) * 301.6} 301.6`}
+                                fill="none"
+                              />
+                            </svg>
+                            <div className="absolute text-center">
+                              <p className="text-2xl font-extrabold text-slate-900">
+                                {numerator} / {denominator}
+                              </p>
+                              <p className="text-[11px] font-bold text-[#0F5132]">
+                                ({scorePct}% — {passed ? "উত্তীর্ণ" : "অনুশীলন প্রয়োজন"})
+                              </p>
+                            </div>
+                          </div>
+                          {currentProgress?.supervisorScore == null && openMaxMarks > 0 && (
+                            <p className="text-[11px] text-slate-500 text-center">
+                              * মেন্টর মূল্যায়ন ({openMaxMarks} নম্বর) যোগ হলে পূর্ণাঙ্গ স্কোর আপডেট হবে
+                            </p>
+                          )}
+                        </div>
+
+                        {/* Horizontal Category Progress Bars */}
+                        <div className="lg:col-span-8 grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-xs">
+                          {[
+                            {
+                              label: "শূন্যস্থান ও এক কথায় (A–B)",
+                              earned: categoryStats.fill_blank.earned + categoryStats.one_word.earned,
+                              max: categoryStats.fill_blank.marks + categoryStats.one_word.marks,
+                            },
+                            {
+                              label: "MCQ ও সত্য/মিথ্যা (C–D)",
+                              earned: categoryStats.mcq.earned + categoryStats.true_false.earned,
+                              max: categoryStats.mcq.marks + categoryStats.true_false.marks,
+                            },
+                            {
+                              label: "ভিজ্যুয়াল মিলকরণ (E)",
+                              earned: categoryStats.matching.earned,
+                              max: categoryStats.matching.marks,
+                            },
+                            {
+                              label: "মেন্টর মূল্যায়ন (F–J)",
+                              earned: currentProgress?.supervisorScore ?? 0,
+                              max: openMaxMarks,
+                              pending: currentProgress?.supervisorScore == null && openMaxMarks > 0,
+                            },
+                          ].map((bar, bIdx) => {
+                            const bPct =
+                              bar.max > 0 ? Math.min(100, Math.round((bar.earned / bar.max) * 100)) : 0;
+                            return (
+                              <div
+                                key={bIdx}
+                                className="p-3.5 rounded-2xl bg-[#F8F7F4] border border-slate-200 space-y-2"
+                              >
+                                <div className="flex items-center justify-between font-bold text-slate-800">
+                                  <span>{bar.label}</span>
+                                  <span>
+                                    {bar.pending ? `অপেক্ষমাণ (${bar.max})` : `${bar.earned}/${bar.max}`}
+                                  </span>
+                                </div>
+                                <div className="w-full h-2 rounded-full bg-slate-200 overflow-hidden">
+                                  <div
+                                    className="h-full bg-[#0F5132] transition-all"
+                                    style={{ width: `${bar.pending ? 0 : bPct}%` }}
+                                  />
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  {/* Filter Tabs Bar */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100 text-xs">
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setResultFilter("all")}
+                        className={`px-3.5 py-1.5 rounded-xl border font-bold cursor-pointer ${
+                          resultFilter === "all"
+                            ? "bg-[#0F5132] text-white border-[#0F5132]"
+                            : "bg-white border-slate-200 text-slate-700"
+                        }`}
+                      >
+                        সব প্রশ্ন ({questions.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setResultFilter("wrong")}
+                        className={`px-3.5 py-1.5 rounded-xl border font-bold cursor-pointer ${
+                          resultFilter === "wrong"
+                            ? "bg-red-700 text-white border-red-700"
+                            : "bg-white border-slate-200 text-red-700"
+                        }`}
+                      >
+                        ✗ শুধু ভুল বা আংশিক উত্তর (
+                        {
+                          questions.filter(
+                            (q) =>
+                              q.isAutoScored &&
+                              (currentProgress?.awardedMarksByQId?.[q.id] ?? 0) < q.maxMarks
+                          ).length
+                        }
+                        )
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setResultFilter("lo")}
+                        className={`px-3.5 py-1.5 rounded-xl border font-bold cursor-pointer ${
+                          resultFilter === "lo"
+                            ? "bg-amber-500 text-slate-950 border-amber-500"
+                            : "bg-white border-slate-200 text-slate-700"
+                        }`}
+                      >
+                        ⭐ শিখনফল রেটিং ★★★★★
+                      </button>
+                    </div>
+                  </div>
+                </Card>
+
+                {resultFilter === "lo" ? (
+                  <Card className="space-y-3">
+                    <h3 className="text-sm font-extrabold text-slate-900">
+                      ⭐ শিখনফল আত্মমূল্যায়ন (Confidence Calibration)
+                    </h3>
+                    {(activeChapter.learningOutcomes.length > 0
+                      ? activeChapter.learningOutcomes
+                      : ["মূল তাত্ত্বিক ধারণা", "প্রমাণ ও উদাহরণ বিশ্লেষণ", "নিজের ভাষায় সমালোচনা"]
+                    ).map((outcome, idx) => {
+                      const val = ratings[idx] ?? 4;
+                      return (
+                        <div
+                          key={idx}
+                          className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-[#F8F7F4] border border-slate-200 text-xs"
+                        >
+                          <span className="font-semibold text-slate-800 flex-1">{outcome}</span>
+                          <div className="flex gap-1">
+                            {[1, 2, 3, 4, 5].map((star) => (
+                              <button
+                                key={star}
+                                type="button"
+                                onClick={() => {
+                                  const next = [...ratings];
+                                  next[idx] = star;
+                                  setRatings(next);
+                                }}
+                                className={`p-1 rounded cursor-pointer ${
+                                  star <= val ? "text-amber-500" : "text-slate-300"
+                                }`}
+                              >
+                                <Star className="w-4 h-4 fill-current" />
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })}
+                    <div className="flex justify-end">
+                      <Btn busy={savingRatings} onClick={saveSelfRatings}>
+                        ⭐ রেটিং সংরক্ষণ করুন
+                      </Btn>
+                    </div>
+                  </Card>
+                ) : (
+                  <div className="space-y-3.5">
+                    {questions
+                      .filter(
+                        (q) =>
+                          resultFilter === "all" ||
+                          (q.isAutoScored &&
+                            (currentProgress?.awardedMarksByQId?.[q.id] ?? 0) < q.maxMarks)
+                      )
+                      .map((q) => renderInteractiveQuestionCard(q, true))}
+                  </div>
                 )}
-              </Card>
-            </div>
+              </div>
+            )}
           </div>
         )
       ) : (
@@ -1220,7 +1959,6 @@ export default function WebPracticeAndLive({
             )}
           </Card>
 
-          {/* 40-Min Presentation Slide Outline (from Excel Sheet 3) */}
           {activeChapter?.slidePlan && activeChapter.slidePlan.length > 0 && (
             <Card className="space-y-2.5 bg-emerald-50/40 border-emerald-200">
               <h3 className="text-sm font-bold text-emerald-950 flex items-center gap-1.5">
@@ -1243,7 +1981,6 @@ export default function WebPracticeAndLive({
             </Card>
           )}
 
-          {/* Scheduled Online Sessions List */}
           {circleSessions.length > 0 && (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {circleSessions.map((ses) => (

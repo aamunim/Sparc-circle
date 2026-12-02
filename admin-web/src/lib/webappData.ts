@@ -84,6 +84,8 @@ export interface WebPracticalTask {
   carries_forward_to?: string;
 }
 
+export type QuizReleaseMode = "instant_per_question" | "instant_on_submit" | "delayed_publish";
+
 export interface WebChapter {
   id: string;
   bookId: string;
@@ -114,6 +116,12 @@ export interface WebChapter {
   slidePlan?: WebReadingMatrixRow[];
   keyTerms?: WebKeyTerm[];
   practicalTask?: WebPracticalTask;
+  quizMode?: QuizReleaseMode;
+  answerKeyPublished?: boolean;
+  answerPublishAt?: string | null;
+  quizTimeLimitMinutes?: number;
+  shuffleOptions?: boolean;
+  isAnswerReleased?: boolean;
 }
 
 export interface WebBook {
@@ -493,6 +501,20 @@ function mapBooksAndChapters(
         ? "text"
         : "pdf";
 
+    const rawQuizMode = String(ch.quiz_mode ?? "instant_per_question").toLowerCase();
+    const quizMode: QuizReleaseMode =
+      rawQuizMode === "delayed_publish"
+        ? "delayed_publish"
+        : rawQuizMode === "instant_on_submit"
+        ? "instant_on_submit"
+        : "instant_per_question";
+    const answerKeyPublished = Boolean(ch.answer_key_published);
+    const answerPublishAt = ch.answer_publish_at ? String(ch.answer_publish_at) : null;
+    const isAnswerReleased =
+      quizMode !== "delayed_publish" ||
+      answerKeyPublished ||
+      (Boolean(answerPublishAt) && new Date(answerPublishAt!).getTime() <= Date.now());
+
     (chaptersByBook[bookId] ??= []).push({
       id,
       bookId,
@@ -529,6 +551,12 @@ function mapBooksAndChapters(
         ch.practical_task && typeof ch.practical_task === "object"
           ? (ch.practical_task as WebPracticalTask)
           : {},
+      quizMode,
+      answerKeyPublished,
+      answerPublishAt,
+      quizTimeLimitMinutes: Math.max(0, Number(ch.quiz_time_limit_minutes ?? 0) || 0),
+      shuffleOptions: Boolean(ch.shuffle_options),
+      isAnswerReleased,
     });
   }
 
@@ -587,9 +615,39 @@ export async function loadGuestCatalog(): Promise<{ customization: WebCustomizat
     if (!rpcRes.error && rpcRes.data && typeof rpcRes.data === "object") {
       const d = rpcRes.data as Record<string, unknown>;
       const customization = mapCustomization((d.app_customization ?? null) as Record<string, unknown> | null);
+      const guestQuestionsByCh: Record<string, WebQuestion[]> = {};
+      if (Array.isArray(d.chapter_questions)) {
+        (d.chapter_questions as Record<string, unknown>[]).forEach((q) => {
+          const id = String(q.id ?? "");
+          const chapterId = String(q.chapter_id ?? "");
+          if (!id || !chapterId) return;
+          const rawCat = String(q.category ?? "mcq").toLowerCase();
+          const rawOpts = asStringArray(q.options);
+          (guestQuestionsByCh[chapterId] ??= []).push({
+            id,
+            chapterId,
+            questionNo: Number(q.question_no ?? 1),
+            sectionCode: String(q.section_code ?? "A"),
+            category: rawCat,
+            isAutoScored: q.is_auto_scored !== false,
+            isGenuinenessCheck: Boolean(q.is_genuineness_check),
+            maxMarks: Number(q.max_marks ?? 1),
+            promptBn: String(q.prompt_bn ?? ""),
+            promptEn: String(q.prompt_en ?? ""),
+            domain: String(q.domain ?? "Theoretical"),
+            difficulty: String(q.difficulty ?? "Moderate"),
+            bookPageRef: String(q.book_page_ref ?? ""),
+            options: rawCat === "true_false" && rawOpts.length === 0 ? ["True", "False"] : rawOpts,
+            correctAnswer: null,
+            explanationBn: "",
+            modelPoints: [],
+          });
+        });
+      }
       const mapped = mapBooksAndChapters(
         (Array.isArray(d.books) ? d.books : []) as Record<string, unknown>[],
-        (Array.isArray(d.chapters) ? d.chapters : []) as Record<string, unknown>[]
+        (Array.isArray(d.chapters) ? d.chapters : []) as Record<string, unknown>[],
+        guestQuestionsByCh
       );
       return {
         customization,

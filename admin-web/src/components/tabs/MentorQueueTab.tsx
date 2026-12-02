@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertTriangle } from "lucide-react";
 import { friendlyError, server, shortDate } from "@/lib/server";
 import { Btn, Card, Empty, ErrorBox, Loading, Pill, SectionTitle, inputCls } from "@/components/ui";
+import QuizPublishConsoleCard from "@/components/tabs/QuizPublishConsoleCard";
 import type { TabProps } from "@/components/SparcAdminPortal";
 
 interface ProgressRow {
@@ -226,6 +227,7 @@ export default function MentorQueueTab({ me, notify }: TabProps) {
       <SectionTitle onRefresh={load} loading={loading}>
         ✅ মেন্টর মূল্যায়ন কিউ {me.access === "supervisor" ? "(আমার সার্কেল)" : "(সব সার্কেল)"}
       </SectionTitle>
+      <QuizPublishConsoleCard notify={notify} onChanged={load} />
       <div className="bg-amber-50 border border-amber-200 p-3 rounded-xl text-xs text-amber-950">
         <strong>গোপনীয়তা ও মানব মূল্যায়ন:</strong> এখানে F–J উন্মুক্ত প্রশ্নের উত্তর, সেলফ-রেটিং ক্যালিব্রেশন ও রেড-ফ্ল্যাগ দেখা যায়।
         AI মতামত শুধু সহায়ক — মেন্টরের নম্বর ও অনুমোদনই চূড়ান্ত।

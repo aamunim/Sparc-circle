@@ -325,6 +325,56 @@ data class WordTimestampCue(
 )
 
 @Serializable
+enum class QuizReleaseMode(
+    val sqlValue: String,
+    val badgeEmoji: String,
+    val labelBn: String,
+    val labelEn: String
+) {
+    INSTANT_PER_QUESTION(
+        sqlValue = "instant_per_question",
+        badgeEmoji = "⚡",
+        labelBn = "সাথে সাথে উত্তর (প্রতি প্রশ্নে)",
+        labelEn = "Instant Check (Per Question)"
+    ),
+    INSTANT_ON_SUBMIT(
+        sqlValue = "instant_on_submit",
+        badgeEmoji = "✅",
+        labelBn = "সাবমিটের সাথে সাথে ফলাফল",
+        labelEn = "Instant Result on Submit"
+    ),
+    DELAYED_PUBLISH(
+        sqlValue = "delayed_publish",
+        badgeEmoji = "⏳",
+        labelBn = "উত্তর পরে প্রকাশিত হবে (পরীক্ষা মোড)",
+        labelEn = "Delayed Publish (Exam Mode)"
+    );
+
+    fun label(lang: String): String = if (lang == "en") "$badgeEmoji $labelEn" else "$badgeEmoji $labelBn"
+
+    companion object {
+        fun fromSql(raw: String?): QuizReleaseMode = when (raw?.trim()?.lowercase()) {
+            "instant_on_submit" -> INSTANT_ON_SUBMIT
+            "delayed_publish" -> DELAYED_PUBLISH
+            else -> INSTANT_PER_QUESTION
+        }
+    }
+}
+
+@Serializable
+data class InstantQuestionCheckOutcome(
+    val locked: Boolean = false,
+    val isAutoScored: Boolean = true,
+    val isCorrect: Boolean = false,
+    val awardedMarks: Int? = null,
+    val maxMarks: Int = 1,
+    val correctAnswer: String = "",
+    val explanationBn: String = "",
+    val explanationEn: String = "",
+    val modelPoints: List<String> = emptyList()
+)
+
+@Serializable
 data class ChapterItem(
     val id: String,
     val bookId: String,
@@ -350,8 +400,19 @@ data class ChapterItem(
     val practicalRubric: String = "",
     val practicalSubmissionType: String = "",
     val totalMarks: Int = 52,
-    val passMarks: Int = 32
-)
+    val passMarks: Int = 32,
+    val quizMode: QuizReleaseMode = QuizReleaseMode.INSTANT_PER_QUESTION,
+    val answerKeyPublished: Boolean = false,
+    val answerPublishAtEpochMs: Long? = null,
+    val answerPublishAtLabel: String = "",
+    val quizTimeLimitMinutes: Int = 0,
+    val shuffleOptions: Boolean = false
+) {
+    fun isAnswerReleased(nowMs: Long = System.currentTimeMillis()): Boolean =
+        quizMode != QuizReleaseMode.DELAYED_PUBLISH ||
+            answerKeyPublished ||
+            (answerPublishAtEpochMs != null && answerPublishAtEpochMs <= nowMs)
+}
 
 @Serializable
 data class BookItem(

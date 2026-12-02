@@ -483,6 +483,24 @@ class SupabaseRestClient(
                 val pracSubType = pracObj?.get("submission_type")?.jsonPrimitive?.contentOrNull ?: ""
 
                 val chQuestions = questionsByChapterId[chId].orEmpty().sortedBy { it.questionNo }
+                val rawQuizMode = QuizReleaseMode.fromSql(o["quiz_mode"]?.jsonPrimitive?.contentOrNull)
+                val rawAnsPublished = o["answer_key_published"]?.jsonPrimitive?.booleanOrNull ?: false
+                val rawPublishIso = o["answer_publish_at"]?.let { el ->
+                    if (el is JsonNull) null else el.jsonPrimitive.contentOrNull
+                }?.takeIf { it.isNotBlank() }
+                val publishEpochMs = rawPublishIso?.let { iso ->
+                    runCatching { java.time.Instant.parse(iso).toEpochMilli() }
+                        .recoverCatching { java.time.OffsetDateTime.parse(iso).toInstant().toEpochMilli() }
+                        .getOrNull()
+                }
+                val publishReadable = publishEpochMs?.let { ms ->
+                    runCatching {
+                        val zdt = java.time.Instant.ofEpochMilli(ms).atZone(java.time.ZoneId.of("Asia/Dhaka"))
+                        java.time.format.DateTimeFormatter.ofPattern("dd MMM yyyy, hh:mm a").format(zdt)
+                    }.getOrNull()
+                } ?: rawPublishIso.orEmpty()
+                val rawTimeLimit = o["quiz_time_limit_minutes"]?.jsonPrimitive?.intOrNull ?: 0
+                val rawShuffle = o["shuffle_options"]?.jsonPrimitive?.booleanOrNull ?: false
 
                 bId to ChapterItem(
                     id = chId,
@@ -509,7 +527,13 @@ class SupabaseRestClient(
                     practicalRubric = pracRubric,
                     practicalSubmissionType = pracSubType,
                     totalMarks = o["total_marks"]?.jsonPrimitive?.intOrNull ?: chType.totalMarks,
-                    passMarks = o["pass_marks"]?.jsonPrimitive?.intOrNull ?: chType.passMarks
+                    passMarks = o["pass_marks"]?.jsonPrimitive?.intOrNull ?: chType.passMarks,
+                    quizMode = rawQuizMode,
+                    answerKeyPublished = rawAnsPublished,
+                    answerPublishAtEpochMs = publishEpochMs,
+                    answerPublishAtLabel = publishReadable,
+                    quizTimeLimitMinutes = rawTimeLimit,
+                    shuffleOptions = rawShuffle
                 )
             }.groupBy({ it.first }, { it.second })
 
@@ -2056,6 +2080,64 @@ class SupabaseRestClient(
                             }
                         }
                     )
+                }
+            )
+            Unit
+        }
+    }
+
+    suspend fun checkSingleQuestionInstantRemote(
+        questionId: String,
+        answer: String
+    ): Result<InstantQuestionCheckOutcome> = withContext(Dispatchers.IO) {
+        runCatching {
+            check(isConfigured && isUuid(questionId))
+            val obj = postRpc(
+                "check_single_question_instant_rpc",
+                buildJsonObject {
+                    put("p_question_id", questionId)
+                    put("p_answer", answer)
+                }
+            ).jsonObject
+            InstantQuestionCheckOutcome(
+                locked = obj["locked"]?.jsonPrimitive?.booleanOrNull ?: false,
+                isAutoScored = obj["is_auto_scored"]?.jsonPrimitive?.booleanOrNull ?: true,
+                isCorrect = obj["is_correct"]?.jsonPrimitive?.booleanOrNull ?: false,
+                awardedMarks = obj["awarded_marks"]?.let { el ->
+                    if (el is JsonNull) null else el.jsonPrimitive.intOrNull
+                },
+                maxMarks = obj["max_marks"]?.jsonPrimitive?.intOrNull ?: 1,
+                correctAnswer = obj["correct_answer"]?.jsonPrimitive?.contentOrNull ?: "",
+                explanationBn = obj["explanation_bn"]?.jsonPrimitive?.contentOrNull ?: "",
+                explanationEn = obj["explanation_en"]?.jsonPrimitive?.contentOrNull ?: "",
+                modelPoints = obj["model_points"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull } ?: emptyList()
+            )
+        }
+    }
+
+    suspend fun setChapterQuizSettingsRemote(
+        chapterId: String,
+        quizMode: QuizReleaseMode,
+        answerKeyPublished: Boolean,
+        answerPublishAtIso: String? = null,
+        timeLimitMinutes: Int = 0,
+        shuffleOptions: Boolean = false
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            check(hasAuthenticatedUser && isUuid(chapterId))
+            postRpc(
+                "set_chapter_quiz_settings_rpc",
+                buildJsonObject {
+                    put("p_chapter_id", chapterId)
+                    put("p_quiz_mode", quizMode.sqlValue)
+                    put("p_answer_key_published", answerKeyPublished)
+                    if (!answerPublishAtIso.isNullOrBlank()) {
+                        put("p_answer_publish_at", answerPublishAtIso.trim())
+                    } else {
+                        put("p_answer_publish_at", JsonNull)
+                    }
+                    put("p_time_limit_minutes", timeLimitMinutes.coerceAtLeast(0))
+                    put("p_shuffle_options", shuffleOptions)
                 }
             )
             Unit

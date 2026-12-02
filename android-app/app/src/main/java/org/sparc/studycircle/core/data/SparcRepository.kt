@@ -1599,7 +1599,12 @@ class SparcRepository(
         val circleId = _state.value.activeCircleId ?: _state.value.circles.firstOrNull()?.id.orEmpty()
         var nextSections: Set<String> = emptySet()
         _state.update { s ->
-            val existing = s.myChapterProgress[chapter.chapterNo] ?: return@update s
+            val existing = s.myChapterProgress[chapter.chapterNo] ?: ChapterProgressState(
+                id = UUID.randomUUID().toString(),
+                circleId = circleId,
+                userId = s.currentUser.id,
+                chapterNo = chapter.chapterNo
+            )
             val nextSet = if (sectionId in existing.checkedSectionIds) {
                 existing.checkedSectionIds - sectionId
             } else {
@@ -1632,7 +1637,12 @@ class SparcRepository(
     fun declareReadingCompleted(chapter: ChapterItem) {
         val circleId = _state.value.activeCircleId ?: _state.value.circles.firstOrNull()?.id.orEmpty()
         _state.update { s ->
-            val existing = s.myChapterProgress[chapter.chapterNo] ?: return@update s
+            val existing = s.myChapterProgress[chapter.chapterNo] ?: ChapterProgressState(
+                id = UUID.randomUUID().toString(),
+                circleId = circleId,
+                userId = s.currentUser.id,
+                chapterNo = chapter.chapterNo
+            )
             val updated = existing.copy(stage = ProgressStage.READING_COMPLETED)
             s.copy(
                 myChapterProgress = s.myChapterProgress + (chapter.chapterNo to updated),
@@ -1657,6 +1667,100 @@ class SparcRepository(
         }
     }
 
+    suspend fun checkQuestionInstant(
+        chapter: ChapterItem,
+        question: AssessmentQuestion,
+        answer: String
+    ): InstantQuestionCheckOutcome {
+        if (chapter.quizMode != QuizReleaseMode.INSTANT_PER_QUESTION && !chapter.isAnswerReleased()) {
+            return InstantQuestionCheckOutcome(locked = true)
+        }
+        val remote = supabaseClient.checkSingleQuestionInstantRemote(question.id, answer).getOrNull()
+        if (remote != null) return remote
+
+        if (!question.isAutoScored) {
+            return InstantQuestionCheckOutcome(
+                locked = false,
+                isAutoScored = false,
+                isCorrect = true,
+                awardedMarks = null,
+                maxMarks = question.maxMarks,
+                correctAnswer = "",
+                explanationBn = question.explanationBn,
+                explanationEn = question.explanationEn,
+                modelPoints = question.supervisorModelPoints
+            )
+        }
+        val singleAwarded = SparcDomainEngine.gradeAutoQuestions(
+            listOf(question),
+            mapOf(question.id to answer)
+        ).autoScore
+        return InstantQuestionCheckOutcome(
+            locked = false,
+            isAutoScored = true,
+            isCorrect = singleAwarded >= question.maxMarks.coerceAtLeast(1),
+            awardedMarks = singleAwarded,
+            maxMarks = question.maxMarks,
+            correctAnswer = question.lockedCorrectAnswer.orEmpty(),
+            explanationBn = question.explanationBn,
+            explanationEn = question.explanationEn,
+            modelPoints = question.supervisorModelPoints
+        )
+    }
+
+    fun updateChapterQuizSettings(
+        chapter: ChapterItem,
+        quizMode: QuizReleaseMode,
+        publishAnswerNow: Boolean,
+        publishAtIso: String? = null,
+        timeLimitMinutes: Int = chapter.quizTimeLimitMinutes,
+        shuffleOptions: Boolean = chapter.shuffleOptions
+    ) {
+        val nextPublished = if (quizMode == QuizReleaseMode.DELAYED_PUBLISH) publishAnswerNow else true
+        _state.update { s ->
+            val updatedBooks = s.books.map { bk ->
+                if (bk.id != chapter.bookId) bk else {
+                    bk.copy(
+                        chapters = bk.chapters.map { ch ->
+                            if (ch.id != chapter.id) ch else {
+                                ch.copy(
+                                    quizMode = quizMode,
+                                    answerKeyPublished = nextPublished,
+                                    quizTimeLimitMinutes = timeLimitMinutes.coerceAtLeast(0),
+                                    shuffleOptions = shuffleOptions
+                                )
+                            }
+                        }
+                    )
+                }
+            }
+            s.copy(
+                books = updatedBooks,
+                statusBannerMessage = when {
+                    publishAnswerNow && s.appLanguage == "en" ->
+                        "🔓 Answer Key & Results published live for Chapter ${chapter.chapterNo}!"
+                    publishAnswerNow ->
+                        "🔓 অধ্যায় ${chapter.chapterNo}-এর উত্তরপত্র ও ফলাফল সবার জন্য লাইভ পাবলিশ হয়েছে!"
+                    s.appLanguage == "en" ->
+                        "✓ Quiz mode updated (${quizMode.labelEn})!"
+                    else ->
+                        "✓ কুইজ মোড আপডেট হয়েছে (${quizMode.labelBn})!"
+                }
+            )
+        }
+        launchRemoteSync {
+            supabaseClient.setChapterQuizSettingsRemote(
+                chapterId = chapter.id,
+                quizMode = quizMode,
+                answerKeyPublished = nextPublished,
+                answerPublishAtIso = publishAtIso,
+                timeLimitMinutes = timeLimitMinutes,
+                shuffleOptions = shuffleOptions
+            ).getOrThrow()
+            syncFromSupabaseNow(silent = true)
+        }
+    }
+
     fun submitExercises(
         chapter: ChapterItem,
         answers: Map<String, String>,
@@ -1669,6 +1773,7 @@ class SparcRepository(
             ?: currentVal.activeCircleId
             ?: currentVal.circles.firstOrNull()?.id.orEmpty()
 
+        val releasedNow = chapter.isAnswerReleased()
         var proceedRemote = true
         _state.update { s ->
             val existing = s.myChapterProgress[chapter.chapterNo] ?: ChapterProgressState(
@@ -1688,10 +1793,16 @@ class SparcRepository(
                 )
             }
             val autoOutcome = SparcDomainEngine.gradeAutoQuestions(chapter.questions, answers)
+            val perQMarks = if (releasedNow) {
+                chapter.questions.filter { it.isAutoScored }.associate { q ->
+                    q.id to SparcDomainEngine.gradeAutoQuestions(listOf(q), mapOf(q.id to answers[q.id].orEmpty())).autoScore
+                }
+            } else existing.awardedMarksByQuestion
             val exactAuto = autoOutcome.autoScore
             val baseUpdated = existing.copy(
                 stage = if (existing.stage == ProgressStage.LEARNING_VERIFIED) ProgressStage.LEARNING_VERIFIED else ProgressStage.EXERCISES_SUBMITTED,
                 submittedAnswers = answers,
+                awardedMarksByQuestion = perQMarks,
                 firstAutoScore = existing.firstAutoScore ?: exactAuto,
                 autoScore = exactAuto,
                 hoursSinceFirstSubmission = if (isReattempt) existing.hoursSinceFirstSubmission else 48,
@@ -1704,10 +1815,15 @@ class SparcRepository(
                 activeCircleId = circleId.ifBlank { s.activeCircleId },
                 myChapterProgress = s.myChapterProgress + (chapter.chapterNo to evaluated),
                 memberStageByUserId = s.memberStageByUserId + (s.currentUser.id to evaluated.stage),
-                statusBannerMessage = if (s.appLanguage == "en") {
-                    if (isReattempt) "✓ Reattempt saved!" else "✓ Exercises submitted! Answer Key & Self-Rating unlocked."
-                } else {
-                    if (isReattempt) "✓ পুনঃচেষ্টা সফলভাবে সংরক্ষিত হয়েছে!" else "✓ অনুশীলনী জমা হয়েছে! উত্তরপত্র (Answer Key) ও আত্মমূল্যায়ন আনলক হয়েছে।"
+                statusBannerMessage = when {
+                    isReattempt && s.appLanguage == "en" -> "✓ Reattempt saved!"
+                    isReattempt -> "✓ পুনঃচেষ্টা সফলভাবে সংরক্ষিত হয়েছে!"
+                    !releasedNow && s.appLanguage == "en" ->
+                        "✓ Answers safely locked & submitted! Results will unlock when published."
+                    !releasedNow ->
+                        "✓ আপনার উত্তরপত্র নিরাপদে সার্ভারে জমা হয়েছে! নির্ধারিত সময়ে উত্তরপত্র ও ফলাফল প্রকাশিত হবে।"
+                    s.appLanguage == "en" -> "✓ Exercises submitted! Answer Key & Scorecard unlocked."
+                    else -> "✓ অনুশীলনী জমা হয়েছে! উত্তরপত্র (Answer Key) ও স্কোরকার্ড আনলক হয়েছে।"
                 }
             )
         }

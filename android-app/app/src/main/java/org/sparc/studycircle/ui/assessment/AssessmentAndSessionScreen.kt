@@ -37,6 +37,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlin.random.Random
 import org.sparc.studycircle.core.data.SparcAppState
 import org.sparc.studycircle.core.data.SparcRepository
 import org.sparc.studycircle.core.domain.SparcDomainEngine
@@ -334,6 +337,27 @@ fun AssessmentAndSessionScreen(
     }
 }
 
+private fun formatTimerMmSs(totalSec: Int): String {
+    val safe = totalSec.coerceAtLeast(0)
+    val m = safe / 60
+    val s = safe % 60
+    return "${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}"
+}
+
+private fun formatCountdownRemaining(diffMs: Long, isEn: Boolean): String {
+    if (diffMs <= 0L) return if (isEn) "Unlocking now..." else "এখনই আনলক হচ্ছে..."
+    val totalSec = diffMs / 1000L
+    val hrs = totalSec / 3600L
+    val mins = (totalSec % 3600L) / 60L
+    val secs = totalSec % 60L
+    return if (isEn) {
+        if (hrs > 0) "${hrs}h ${mins}m ${secs}s" else "${mins}m ${secs}s"
+    } else {
+        if (hrs > 0) "${hrs} ঘণ্টা ${mins} মি. ${secs} সে." else "${mins} মি. ${secs} সে."
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun QuizAndCalibrationView(
     allBooks: List<BookItem>,
@@ -350,11 +374,66 @@ private fun QuizAndCalibrationView(
     onOpenTemplateImport: () -> Unit
 ) {
     val p = LocalSparcPalette.current
+    val scope = rememberCoroutineScope()
     val isSubmitted = progress.stage.step >= ProgressStage.EXERCISES_SUBMITTED.step
     var reattemptMode by remember(chapter.id, progress.reattemptUsed) { mutableStateOf(false) }
 
+    var uiStage by remember(chapter.id, isSubmitted) {
+        mutableStateOf(if (isSubmitted) "result" else "launchpad")
+    }
+    var playerViewMode by remember(chapter.id) { mutableStateOf("card") } // "card" | "sheet"
+    var currentQIdx by remember(chapter.id) { mutableIntStateOf(0) }
+    var flaggedIds by remember(chapter.id) { mutableStateOf(setOf<String>()) }
+    var instantOutcomes by remember(chapter.id) { mutableStateOf(mapOf<String, InstantQuestionCheckOutcome>()) }
+    var checkingQuestionId by remember(chapter.id) { mutableStateOf<String?>(null) }
+    var showSubmitConfirmCard by remember(chapter.id) { mutableStateOf(false) }
+    var resultFilterTab by remember(chapter.id) { mutableIntStateOf(0) } // 0=all, 1=wrong, 2=calibration
+
     var draftAnswers by remember(chapter.id, progress.submittedAnswers) {
         mutableStateOf(progress.submittedAnswers)
+    }
+
+    var nowEpochMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val isAnswerReleased = chapter.isAnswerReleased(nowEpochMs)
+
+    // Live 1s ticker for Scheduled Release Countdown + Auto-Sync on Release
+    var syncedAfterCountdownUnlock by remember(chapter.id) { mutableStateOf(false) }
+    LaunchedEffect(chapter.id, chapter.quizMode, chapter.answerKeyPublished, chapter.answerPublishAtEpochMs) {
+        while (true) {
+            delay(1000L)
+            nowEpochMs = System.currentTimeMillis()
+            if (chapter.quizMode == QuizReleaseMode.DELAYED_PUBLISH &&
+                !chapter.answerKeyPublished &&
+                chapter.answerPublishAtEpochMs != null &&
+                nowEpochMs >= chapter.answerPublishAtEpochMs &&
+                !syncedAfterCountdownUnlock
+            ) {
+                syncedAfterCountdownUnlock = true
+                repository.syncFromSupabaseNow(silent = true)
+            }
+        }
+    }
+
+    // Countdown Timer for Timed Quiz Mode
+    var remainingQuizSec by remember(chapter.id, chapter.quizTimeLimitMinutes) {
+        mutableIntStateOf(chapter.quizTimeLimitMinutes.coerceAtLeast(0) * 60)
+    }
+    LaunchedEffect(uiStage, chapter.id, chapter.quizTimeLimitMinutes, isSubmitted, reattemptMode) {
+        val activeAttempt = uiStage == "player" && (!isSubmitted || reattemptMode)
+        if (activeAttempt && chapter.quizTimeLimitMinutes > 0) {
+            while (remainingQuizSec > 0) {
+                delay(1000L)
+                remainingQuizSec -= 1
+            }
+            if (remainingQuizSec <= 0 && (!isSubmitted || reattemptMode)) {
+                if (!isSubmitted && progress.stage.step < ProgressStage.READING_COMPLETED.step) {
+                    repository.declareReadingCompleted(chapter)
+                }
+                repository.submitExercises(chapter, draftAnswers, isReattempt = reattemptMode)
+                reattemptMode = false
+                uiStage = "result"
+            }
+        }
     }
 
     val defaultOutcomes = listOf(
@@ -374,6 +453,13 @@ private fun QuizAndCalibrationView(
         )
     }
 
+    val fallbackSections = listOf(
+        ChapterSection("sec-1", tr("প্রথম অংশ: মূল ধারণা ও পটভূমি", "Part 1: Core Concepts & Context"), "", emptyList()),
+        ChapterSection("sec-2", tr("দ্বিতীয় অংশ: তাত্ত্বিক কাঠামো ও প্রমাণ", "Part 2: Framework & Evidence"), "", emptyList()),
+        ChapterSection("sec-3", tr("তৃতীয় অংশ: বাস্তব প্রয়োগ ও সারসংক্ষেপ", "Part 3: Practical Application & Summary"), "", emptyList())
+    )
+    val checklistSections = chapter.sections.ifEmpty { fallbackSections }
+
     val autoQuestions = remember(chapter.questions) { chapter.questions.filter { it.isAutoScored } }
     val openQuestions = remember(chapter.questions) { chapter.questions.filter { !it.isAutoScored } }
     val autoMaxMarks = remember(autoQuestions) { autoQuestions.sumOf { it.maxMarks } }
@@ -381,6 +467,39 @@ private fun QuizAndCalibrationView(
     val answeredCount = remember(draftAnswers, chapter.questions) {
         chapter.questions.count { !draftAnswers[it.id].isNullOrBlank() }
     }
+
+    // Category Counts for Launchpad 6 Pastel Cards
+    val catCounts = remember(chapter.questions) {
+        var fill = 0
+        var oneWord = 0
+        var mcq = 0
+        var tf = 0
+        var match = 0
+        var open = 0
+        chapter.questions.forEach { q ->
+            when (resolveQuestionMeta(q).key) {
+                "fill_blank" -> fill++
+                "one_word" -> oneWord++
+                "mcq" -> mcq++
+                "true_false" -> tf++
+                "matching" -> match++
+                else -> open++
+            }
+        }
+        listOf(fill, oneWord, mcq, tf, match, open)
+    }
+
+    val checkedCount = checklistSections.count { it.id in progress.checkedSectionIds }
+    val readingDone = progress.stage.step >= ProgressStage.READING_COMPLETED.step ||
+        (checklistSections.isNotEmpty() && checkedCount >= checklistSections.size)
+    val readinessPct = when {
+        isSubmitted -> 1f
+        readingDone -> 0.85f + (if (chapter.questions.isNotEmpty()) 0.15f * (answeredCount.toFloat() / chapter.questions.size) else 0.15f)
+        checklistSections.isNotEmpty() -> (checkedCount.toFloat() / checklistSections.size.toFloat()).coerceIn(0f, 1f)
+        else -> 0.5f
+    }
+
+    val isEnLang = tr("bn", "en") == "en"
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -479,6 +598,48 @@ private fun QuizAndCalibrationView(
             }
         }
 
+        // Stage Navigation Breadcrumb Pills (Launchpad -> Player -> Result)
+        if (chapter.questions.isNotEmpty()) {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val stages = buildList {
+                        add("launchpad" to tr("🚀 লঞ্চপ্যাড", "🚀 Launchpad"))
+                        add("player" to tr("🎯 অনুশীলনী প্লেয়ার", "🎯 Quiz Player"))
+                        if (isSubmitted) {
+                            add("result" to tr("📊 ফলাফল ও উত্তরপত্র", "📊 Scorecard"))
+                        }
+                    }
+                    stages.forEach { (code, label) ->
+                        val active = uiStage == code
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (active) p.primary else p.cardAlt,
+                            border = BorderStroke(1.dp, if (active) p.primary else p.border),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { uiStage = code }
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(vertical = 8.dp, horizontal = 6.dp)
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = if (active) Color.White else p.text,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         if (peerBuddyProfile != null) {
             item {
                 Surface(
@@ -504,101 +665,17 @@ private fun QuizAndCalibrationView(
             }
         }
 
-        // Chapter Score & Summary Card
-        item {
-            SparcScholarlyCard {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            tr("অধ্যায় ${chapter.chapterNo}: ${chapter.title}", "Chapter ${chapter.chapterNo}: ${chapter.title}"),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = p.primary
-                        )
-                        Text(
-                            tr(
-                                "মোট প্রশ্ন: ${chapter.questions.size}টি • উত্তর সম্পন্ন: $answeredCount/${chapter.questions.size}",
-                                "Questions: ${chapter.questions.size} • Answered: $answeredCount/${chapter.questions.size}"
-                            ),
-                            fontSize = 12.sp,
-                            color = p.muted
-                        )
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = p.primarySoft
-                    ) {
-                        Text(
-                            tr("পাস ${chapter.passMarks}/${chapter.totalMarks}", "Pass ${chapter.passMarks}/${chapter.totalMarks}"),
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = p.primarySoftText,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                        )
-                    }
-                }
-
-                if (isSubmitted) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = p.cardAlt,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Column(modifier = Modifier.padding(10.dp)) {
-                                Text(tr("অটো-স্কোর (A–E)", "Auto Score (A–E)"), fontSize = 11.sp, color = p.muted)
-                                Text("${progress.autoScore} / $autoMaxMarks", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = p.primary)
-                            }
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = p.cardAlt,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Column(modifier = Modifier.padding(10.dp)) {
-                                Text(tr("মেন্টর স্কোর (F–J)", "Mentor Score (F–J)"), fontSize = 11.sp, color = p.muted)
-                                val supTxt = progress.supervisorScore?.let { "$it / $openMaxMarks" }
-                                    ?: tr("অপেক্ষমাণ", "Pending")
-                                Text(supTxt, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = p.text)
-                            }
-                        }
-                    }
-
-                    if (!progress.reattemptUsed && autoQuestions.isNotEmpty()) {
-                        OutlinedButton(
-                            onClick = { reattemptMode = !reattemptMode },
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                if (reattemptMode) {
-                                    tr("পুনঃচেষ্টা বাতিল করুন", "Cancel Reattempt")
-                                } else {
-                                    tr("অটো-কুইজ পুনঃচেষ্টা (১ বার সুযোগ)", "Reattempt Auto-Quiz (1 Chance)")
-                                },
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.5.sp
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
         if (chapter.questions.isEmpty()) {
             item {
                 SparcScholarlyCard {
                     Text(
+                        tr("অধ্যায় ${chapter.chapterNo}: ${chapter.title}", "Chapter ${chapter.chapterNo}: ${chapter.title}"),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = p.primary
+                    )
+                    Text(
                         tr(
-                            "এই অধ্যায়ে এখনো কোনো অনুশীলনী প্রশ্ন যোগ করা হয়নি। অন্য অধ্যায় নির্বাচন করুন অথবা পাবলিশ ট্যাব থেকে ব্যবহারিক কাজ জমা দিন।",
+                            "এই অধ্যায়ে এখনো কোনো অনুশীলনী প্রশ্ন যোগ করা হয়নি। অন্য অধ্যায় নির্বাচন করুন অথবা টেমপ্লেট থেকে ইমপোর্ট করুন।",
                             "No exercise questions added for this chapter yet."
                         ),
                         fontSize = 13.sp,
@@ -606,152 +683,740 @@ private fun QuizAndCalibrationView(
                     )
                 }
             }
-        } else {
-            // Part I Banner: Auto-Scored Questions (A-E)
-            if (autoQuestions.isNotEmpty()) {
-                item {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = p.primarySoft,
-                        modifier = Modifier.fillMaxWidth()
+            return@LazyColumn
+        }
+
+        // ====================================================================
+        // STAGE 1: EXERCISE LAUNCHPAD (MOCKUP 1)
+        // ====================================================================
+        if (uiStage == "launchpad") {
+            item {
+                SparcScholarlyCard {
+                    // Active Quiz Mode + Timer + Pass Marks Pills
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                        val (modeBg, modeFg) = when (chapter.quizMode) {
+                            QuizReleaseMode.INSTANT_PER_QUESTION -> Color(0xFFD1FAE5) to Color(0xFF065F46)
+                            QuizReleaseMode.INSTANT_ON_SUBMIT -> Color(0xFFDBEAFE) to Color(0xFF1E40AF)
+                            QuizReleaseMode.DELAYED_PUBLISH -> Color(0xFFFEF3C7) to Color(0xFF92400E)
+                        }
+                        Surface(shape = RoundedCornerShape(50), color = modeBg) {
                             Text(
-                                tr(
-                                    "⚡ প্রথম ভাগ (অংশ A–E): অটো-মূল্যায়িত প্রশ্ন (${autoQuestions.size}টি)",
-                                    "⚡ Part I (Sections A–E): Auto-Scored (${autoQuestions.size})"
-                                ),
+                                text = chapter.quizMode.label(if (isEnLang) "en" else "bn"),
+                                color = modeFg,
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.ExtraBold,
-                                fontSize = 12.5.sp,
-                                color = p.primarySoftText
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                             )
+                        }
+                        Surface(shape = RoundedCornerShape(50), color = p.cardAlt, border = BorderStroke(0.5.dp, p.border)) {
                             Text(
-                                tr("মান: $autoMaxMarks", "Marks: $autoMaxMarks"),
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.sp,
-                                color = p.primarySoftText
+                                text = if (chapter.quizTimeLimitMinutes > 0) {
+                                    tr("⏱ সময়: ${chapter.quizTimeLimitMinutes} মিনিট", "⏱ Time: ${chapter.quizTimeLimitMinutes} min")
+                                } else {
+                                    tr("⏱ সময়সীমাহীন অনুশীলন", "⏱ Untimed Practice")
+                                },
+                                color = p.text,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                            )
+                        }
+                        Surface(shape = RoundedCornerShape(50), color = p.primarySoft) {
+                            Text(
+                                tr("🎯 পাস ${chapter.passMarks}/${chapter.totalMarks}", "🎯 Pass ${chapter.passMarks}/${chapter.totalMarks}"),
+                                color = p.primarySoftText,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                             )
                         }
                     }
-                }
 
-                items(autoQuestions.size, key = { "auto-${autoQuestions[it].id}" }) { idx ->
-                    val q = autoQuestions[idx]
-                    val locked = isSubmitted && !reattemptMode
-                    TemplateExerciseQuestionCard(
-                        q = q,
-                        currentAnswer = draftAnswers[q.id].orEmpty(),
-                        isLocked = locked,
-                        isSubmitted = isSubmitted,
-                        awardedMarks = progress.awardedMarksByQuestion[q.id],
-                        openScore = null,
-                        onAnswerChange = { next ->
-                            if (!locked) draftAnswers = draftAnswers + (q.id to next)
+                    // Chapter Title + Circular Progress Ring
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                tr("অধ্যায় ${chapter.chapterNo}: ${chapter.title}", "Chapter ${chapter.chapterNo}: ${chapter.title}"),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = p.text,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            Text(
+                                tr(
+                                    "মোট ${chapter.questions.size}টি প্রশ্ন • উত্তর দেওয়া হয়েছে $answeredCount/${chapter.questions.size}টি",
+                                    "${chapter.questions.size} Questions • Answered $answeredCount/${chapter.questions.size}"
+                                ),
+                                fontSize = 12.sp,
+                                color = p.muted
+                            )
                         }
+                        Spacer(Modifier.width(12.dp))
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.size(64.dp)) {
+                            CircularProgressIndicator(
+                                progress = { readinessPct },
+                                modifier = Modifier.fillMaxSize(),
+                                color = Color(0xFF10B981),
+                                trackColor = p.border.copy(alpha = 0.35f),
+                                strokeWidth = 6.dp
+                            )
+                            Text(
+                                "${(readinessPct * 100).toInt()}%",
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 12.5.sp,
+                                color = p.text
+                            )
+                        }
+                    }
+
+                    // Reading Section Checklist
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = p.cardAlt,
+                        border = BorderStroke(1.dp, p.border),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    tr("📖 পাঠ প্রস্তুতি চেকলিস্ট", "📖 Reading Readiness Checklist"),
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 12.5.sp,
+                                    color = p.text
+                                )
+                                if (!readingDone) {
+                                    Text(
+                                        tr("✓ সব পড়া সম্পন্ন", "✓ Mark All Read"),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = p.primary,
+                                        modifier = Modifier.clickable { repository.declareReadingCompleted(chapter) }
+                                    )
+                                } else {
+                                    Text(
+                                        tr("✓ পড়া সম্পন্ন", "✓ Reading Done"),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color(0xFF059669)
+                                    )
+                                }
+                            }
+                            checklistSections.forEach { sec ->
+                                val done = readingDone || sec.id in progress.checkedSectionIds
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { repository.toggleChapterSection(chapter, sec.id) }
+                                        .padding(vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = if (done) Color(0xFF10B981) else p.card,
+                                        border = BorderStroke(1.dp, if (done) Color(0xFF10B981) else p.border),
+                                        modifier = Modifier.size(20.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            if (done) {
+                                                Text("✓", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        text = trContent(sec.title),
+                                        fontSize = 12.sp,
+                                        fontWeight = if (done) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (done) p.text else p.muted
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // 6 Pastel Category Stat Cards (2x3 Grid)
+                    Text(
+                        tr("🧩 প্রশ্নের ধরন ও নম্বর বিভাজন", "🧩 Question Categories & Breakdown"),
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 13.sp,
+                        color = p.text
                     )
-                }
-            }
-
-            // Part II Banner: Open / Analytical Questions (F-J)
-            if (openQuestions.isNotEmpty()) {
-                item {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = p.accentSoft,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
+                    val pastelCards = listOf(
+                        Triple("✏️", tr("শূন্যস্থান পূরণ", "Fill in Blank"), Triple(catCounts[0], Color(0xFFFEF3C7), Color(0xFF92400E))),
+                        Triple("🔤", tr("এক কথায় উত্তর", "One Word"), Triple(catCounts[1], Color(0xFFE0F2FE), Color(0xFF075985))),
+                        Triple("🔘", tr("বহুনির্বাচনী MCQ", "Multiple Choice"), Triple(catCounts[2], Color(0xFFEDE9FE), Color(0xFF5B21B6))),
+                        Triple("⚖️", tr("সত্য / মিথ্যা", "True / False"), Triple(catCounts[3], Color(0xFFDCFCE7), Color(0xFF166534))),
+                        Triple("🔗", tr("মিলকরণ", "Matching Pairs"), Triple(catCounts[4], Color(0xFFFCE7F3), Color(0xFF9D174D))),
+                        Triple("💡", tr("বিশ্লেষণী (F–J)", "Analytical (F–J)"), Triple(catCounts[5], Color(0xFFFFEDD5), Color(0xFF9A3412)))
+                    )
+                    pastelCards.chunked(2).forEach { rowItems ->
                         Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Text(
-                                tr(
-                                    "🎓 দ্বিতীয় ভাগ (অংশ F–J): সৃজনশীল ও বিশ্লেষণী প্রশ্ন (${openQuestions.size}টি)",
-                                    "🎓 Part II (Sections F–J): Mentor-Graded (${openQuestions.size})"
-                                ),
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 12.5.sp,
-                                color = p.accentText
-                            )
-                            Text(
-                                tr("মান: $openMaxMarks", "Marks: $openMaxMarks"),
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.sp,
-                                color = p.accentText
-                            )
+                            rowItems.forEach { (emoji, titleTxt, statTriple) ->
+                                val (cnt, bgCol, fgCol) = statTriple
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = bgCol,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text("$emoji $titleTxt", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = fgCol, maxLines = 1)
+                                            Text(
+                                                tr("$cnt টি প্রশ্ন", "$cnt Questions"),
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = fgCol
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
-                }
 
-                items(openQuestions.size, key = { "open-${openQuestions[it].id}" }) { idx ->
-                    val q = openQuestions[idx]
-                    TemplateExerciseQuestionCard(
-                        q = q,
-                        currentAnswer = draftAnswers[q.id].orEmpty(),
-                        isLocked = isSubmitted,
-                        isSubmitted = isSubmitted,
-                        awardedMarks = null,
-                        openScore = progress.openQuestionScores[q.id],
-                        onAnswerChange = { next ->
-                            if (!isSubmitted) draftAnswers = draftAnswers + (q.id to next)
+                    // Display Mode Switcher (Card Player vs Exam Sheet)
+                    Text(
+                        tr("🎛️ অনুশীলনী প্রদর্শনের ধরন বেছে নিন:", "🎛️ Choose Exercise Display Style:"),
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                        color = p.muted
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(
+                            "card" to tr("🎯 কার্ড প্লেয়ার (১টি করে)", "🎯 Card Player (1 by 1)"),
+                            "sheet" to tr("📄 এক্সাম শিট ভিউ", "📄 Exam Sheet View")
+                        ).forEach { (modeKey, modeLbl) ->
+                            val selected = playerViewMode == modeKey
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (selected) p.primarySoft else p.cardAlt,
+                                border = BorderStroke(1.5.dp, if (selected) p.primary else p.border),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { playerViewMode = modeKey }
+                            ) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp)) {
+                                    Text(
+                                        text = modeLbl,
+                                        color = if (selected) p.primarySoftText else p.text,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Launch CTA
+                    SparcPrimaryButton(
+                        text = when {
+                            isSubmitted && !reattemptMode ->
+                                tr("📊 জমাকৃত উত্তরপত্র ও ফলাফল দেখুন", "📊 View Submitted Receipt & Scorecard")
+                            answeredCount > 0 ->
+                                tr("▶ অনুশীলনী চালিয়ে যান ($answeredCount/${chapter.questions.size})", "▶ Continue Practice ($answeredCount/${chapter.questions.size})")
+                            else ->
+                                tr("▶ ইন্টারেক্টিভ অনুশীলনী শুরু করুন", "▶ Start Interactive Exercises")
+                        },
+                        onClick = {
+                            if (isSubmitted && !reattemptMode) {
+                                uiStage = "result"
+                            } else {
+                                if (remainingQuizSec <= 0 && chapter.quizTimeLimitMinutes > 0) {
+                                    remainingQuizSec = chapter.quizTimeLimitMinutes * 60
+                                }
+                                uiStage = "player"
+                            }
                         }
                     )
                 }
             }
         }
 
-        // Per-Learning-Objective Self-Calibration & Submit Card
-        item {
-            SparcScholarlyCard {
-                Text(
-                    tr("⭐ শিখনফল আত্মমূল্যায়ন (LO Self-Calibration)", "⭐ Learning Objective Self-Calibration"),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = p.text
-                )
-                Text(
-                    tr(
-                        "এই অধ্যায়ের প্রতিটি শিখনফল আপনি কতটুকু আয়ত্ত করেছেন (১–৫ তারকা)?",
-                        "Rate your confidence on each Learning Objective (1–5 stars):"
-                    ),
-                    fontSize = 12.sp,
-                    color = p.muted
-                )
+        // ====================================================================
+        // STAGE 2: INTERACTIVE CARD PLAYER & EXAM SHEET VIEW (MOCKUP 2)
+        // ====================================================================
+        if (uiStage == "player") {
+            val safeQIdx = currentQIdx.coerceIn(0, (chapter.questions.size - 1).coerceAtLeast(0))
+            val activeQuestion = chapter.questions[safeQIdx]
+            val lockedInput = isSubmitted && !reattemptMode
 
-                outcomesList.forEachIndexed { idx, outcome ->
-                    val currentStar = loRatings.getOrElse(idx) { 4 }
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = p.cardAlt,
-                        modifier = Modifier.fillMaxWidth()
+            // Sticky Top Bar: Progress, Countdown Timer, View Toggle & Numbered Palette
+            item {
+                SparcScholarlyCard {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(
-                            modifier = Modifier.padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = outcome,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
+                                tr(
+                                    "উত্তর সম্পন্ন: $answeredCount / ${chapter.questions.size}টি",
+                                    "Answered: $answeredCount / ${chapter.questions.size}"
+                                ),
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 13.sp,
                                 color = p.text
                             )
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                (1..5).forEach { star ->
-                                    Icon(
-                                        imageVector = Icons.Default.Star,
-                                        contentDescription = "$star stars",
-                                        tint = if (star <= currentStar) Color(0xFFF59E0B) else p.muted.copy(alpha = 0.35f),
-                                        modifier = Modifier
-                                            .size(22.dp)
-                                            .clickable {
-                                                val mutable = loRatings.toMutableList()
-                                                if (idx < mutable.size) mutable[idx] = star
-                                                loRatings = mutable
-                                            }
+                            LinearProgressIndicator(
+                                progress = {
+                                    (answeredCount.toFloat() / chapter.questions.size.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 6.dp)
+                                    .height(7.dp)
+                                    .clip(RoundedCornerShape(50)),
+                                color = Color(0xFF10B981),
+                                trackColor = p.border.copy(alpha = 0.35f)
+                            )
+                        }
+                        if (chapter.quizTimeLimitMinutes > 0 && !lockedInput) {
+                            Spacer(Modifier.width(10.dp))
+                            val urgent = remainingQuizSec <= 60
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (urgent) Color(0xFFFEE2E2) else Color(0xFFFEF3C7)
+                            ) {
+                                Text(
+                                    text = "⏱ ${formatTimerMmSs(remainingQuizSec)}",
+                                    color = if (urgent) Color(0xFF991B1B) else Color(0xFF92400E),
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 12.5.sp,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = p.cardAlt,
+                            border = BorderStroke(1.dp, p.border),
+                            modifier = Modifier.clickable {
+                                playerViewMode = if (playerViewMode == "card") "sheet" else "card"
+                            }
+                        ) {
+                            Text(
+                                text = if (playerViewMode == "card") tr("📄 শিট ভিউ", "📄 Sheet") else tr("🎯 কার্ড ভিউ", "🎯 Card"),
+                                color = p.primary,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+
+                    // Question Number Palette (1..N)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(chapter.questions.size) { qIdx ->
+                            val qItem = chapter.questions[qIdx]
+                            val isCurrent = playerViewMode == "card" && qIdx == safeQIdx
+                            val hasAns = !draftAnswers[qItem.id].isNullOrBlank()
+                            val isFlagged = qItem.id in flaggedIds
+                            val pillBg = when {
+                                isCurrent -> p.primary
+                                isFlagged -> Color(0xFFFEF3C7)
+                                hasAns -> Color(0xFFD1FAE5)
+                                else -> p.cardAlt
+                            }
+                            val pillFg = when {
+                                isCurrent -> Color.White
+                                isFlagged -> Color(0xFF92400E)
+                                hasAns -> Color(0xFF065F46)
+                                else -> p.text
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = pillBg,
+                                border = BorderStroke(1.dp, if (isCurrent) p.primary else p.border),
+                                modifier = Modifier.clickable {
+                                    currentQIdx = qIdx
+                                    playerViewMode = "card"
+                                }
+                            ) {
+                                Text(
+                                    text = buildString {
+                                        append(qItem.questionNo)
+                                        if (isFlagged) append("🚩")
+                                        else if (hasAns && !isCurrent) append("✓")
+                                    },
+                                    color = pillFg,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 11.5.sp,
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (playerViewMode == "card") {
+                item(key = "card-player-${activeQuestion.id}") {
+                    val curAns = draftAnswers[activeQuestion.id].orEmpty()
+                    val qLocked = lockedInput || (reattemptMode && !activeQuestion.isAutoScored)
+                    TemplateExerciseQuestionCard(
+                        q = activeQuestion,
+                        currentAnswer = curAns,
+                        isLocked = qLocked,
+                        showUnlockedKey = isSubmitted && isAnswerReleased && !reattemptMode,
+                        awardedMarks = if (isAnswerReleased) progress.awardedMarksByQuestion[activeQuestion.id] else null,
+                        openScore = progress.openQuestionScores[activeQuestion.id],
+                        shuffleOptions = chapter.shuffleOptions,
+                        shuffleSeed = chapter.id.hashCode() + activeQuestion.questionNo,
+                        instantCheckOutcome = instantOutcomes[activeQuestion.id],
+                        canCheckInstant = chapter.quizMode == QuizReleaseMode.INSTANT_PER_QUESTION && !qLocked,
+                        isCheckingInstant = checkingQuestionId == activeQuestion.id,
+                        onTriggerInstantCheck = {
+                            if (curAns.isNotBlank()) {
+                                checkingQuestionId = activeQuestion.id
+                                scope.launch {
+                                    val res = repository.checkQuestionInstant(chapter, activeQuestion, curAns)
+                                    instantOutcomes = instantOutcomes + (activeQuestion.id to res)
+                                    checkingQuestionId = null
+                                }
+                            }
+                        },
+                        onAnswerChange = { next ->
+                            if (!qLocked) {
+                                draftAnswers = draftAnswers + (activeQuestion.id to next)
+                            }
+                        }
+                    )
+                }
+
+                // Bottom Step-by-Step Navigation Bar: ← পূর্ববর্তী | 🚩 পরে দেখব | পরবর্তী →
+                item {
+                    val isFlagged = activeQuestion.id in flaggedIds
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { if (safeQIdx > 0) currentQIdx = safeQIdx - 1 },
+                            enabled = safeQIdx > 0,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(tr("← পূর্ববর্তী", "← Prev"), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isFlagged) Color(0xFFFEF3C7) else p.cardAlt,
+                            border = BorderStroke(1.dp, if (isFlagged) Color(0xFFF59E0B) else p.border),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable {
+                                    flaggedIds = if (isFlagged) flaggedIds - activeQuestion.id else flaggedIds + activeQuestion.id
+                                }
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 11.dp)) {
+                                Text(
+                                    text = if (isFlagged) tr("🚩 ফ্ল্যাগ করা", "🚩 Flagged") else tr("🚩 পরে দেখব", "🚩 Review Later"),
+                                    color = if (isFlagged) Color(0xFF92400E) else p.text,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+
+                        Button(
+                            onClick = {
+                                if (safeQIdx < chapter.questions.lastIndex) {
+                                    currentQIdx = safeQIdx + 1
+                                } else {
+                                    showSubmitConfirmCard = true
+                                }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = p.primary),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = if (safeQIdx < chapter.questions.lastIndex) tr("পরবর্তী →", "Next →") else tr("জমা দিন ✓", "Finish ✓"),
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                }
+            } else {
+                // Continuous Exam Sheet Mode
+                if (autoQuestions.isNotEmpty()) {
+                    item {
+                        Surface(shape = RoundedCornerShape(12.dp), color = p.primarySoft, modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    tr("⚡ প্রথম ভাগ (A–E): অটো-মূল্যায়িত (${autoQuestions.size}টি)", "⚡ Part I (A–E): Auto-Scored (${autoQuestions.size})"),
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 12.5.sp,
+                                    color = p.primarySoftText
+                                )
+                                Text(tr("মান: $autoMaxMarks", "Marks: $autoMaxMarks"), fontWeight = FontWeight.Bold, fontSize = 12.sp, color = p.primarySoftText)
+                            }
+                        }
+                    }
+                    items(autoQuestions.size, key = { "sheet-auto-${autoQuestions[it].id}" }) { idx ->
+                        val q = autoQuestions[idx]
+                        val curAns = draftAnswers[q.id].orEmpty()
+                        TemplateExerciseQuestionCard(
+                            q = q,
+                            currentAnswer = curAns,
+                            isLocked = lockedInput,
+                            showUnlockedKey = isSubmitted && isAnswerReleased && !reattemptMode,
+                            awardedMarks = if (isAnswerReleased) progress.awardedMarksByQuestion[q.id] else null,
+                            openScore = null,
+                            shuffleOptions = chapter.shuffleOptions,
+                            shuffleSeed = chapter.id.hashCode() + q.questionNo,
+                            instantCheckOutcome = instantOutcomes[q.id],
+                            canCheckInstant = chapter.quizMode == QuizReleaseMode.INSTANT_PER_QUESTION && !lockedInput,
+                            isCheckingInstant = checkingQuestionId == q.id,
+                            onTriggerInstantCheck = {
+                                if (curAns.isNotBlank()) {
+                                    checkingQuestionId = q.id
+                                    scope.launch {
+                                        val res = repository.checkQuestionInstant(chapter, q, curAns)
+                                        instantOutcomes = instantOutcomes + (q.id to res)
+                                        checkingQuestionId = null
+                                    }
+                                }
+                            },
+                            onAnswerChange = { next ->
+                                if (!lockedInput) draftAnswers = draftAnswers + (q.id to next)
+                            }
+                        )
+                    }
+                }
+
+                if (openQuestions.isNotEmpty()) {
+                    item {
+                        Surface(shape = RoundedCornerShape(12.dp), color = p.accentSoft, modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    tr("🎓 দ্বিতীয় ভাগ (F–J): বিশ্লেষণী প্রশ্ন (${openQuestions.size}টি)", "🎓 Part II (F–J): Analytical (${openQuestions.size})"),
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 12.5.sp,
+                                    color = p.accentText
+                                )
+                                Text(tr("মান: $openMaxMarks", "Marks: $openMaxMarks"), fontWeight = FontWeight.Bold, fontSize = 12.sp, color = p.accentText)
+                            }
+                        }
+                    }
+                    items(openQuestions.size, key = { "sheet-open-${openQuestions[it].id}" }) { idx ->
+                        val q = openQuestions[idx]
+                        TemplateExerciseQuestionCard(
+                            q = q,
+                            currentAnswer = draftAnswers[q.id].orEmpty(),
+                            isLocked = isSubmitted,
+                            showUnlockedKey = isSubmitted && isAnswerReleased,
+                            awardedMarks = null,
+                            openScore = progress.openQuestionScores[q.id],
+                            shuffleOptions = false,
+                            shuffleSeed = 0,
+                            instantCheckOutcome = null,
+                            canCheckInstant = false,
+                            isCheckingInstant = false,
+                            onTriggerInstantCheck = {},
+                            onAnswerChange = { next ->
+                                if (!isSubmitted) draftAnswers = draftAnswers + (q.id to next)
+                            }
+                        )
+                    }
+                }
+            }
+
+            // Final Submit & LO Self-Calibration Card (Always visible in Sheet mode, or on last card / Finish click in Card mode)
+            if (playerViewMode == "sheet" || safeQIdx == chapter.questions.lastIndex || showSubmitConfirmCard) {
+                item {
+                    SparcScholarlyCard {
+                        Text(
+                            tr("⭐ শিখনফল আত্মমূল্যায়ন ও চূড়ান্ত জমা", "⭐ LO Self-Calibration & Final Submit"),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = p.text
+                        )
+                        if (flaggedIds.isNotEmpty()) {
+                            Surface(shape = RoundedCornerShape(10.dp), color = Color(0xFFFEF3C7), modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    tr("🚩 আপনি ${flaggedIds.size}টি প্রশ্ন রিভিউয়ের জন্য চিহ্নিত করেছেন।", "🚩 You flagged ${flaggedIds.size} question(s) for review."),
+                                    color = Color(0xFF92400E),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                        }
+                        outcomesList.forEachIndexed { idx, outcome ->
+                            val currentStar = loRatings.getOrElse(idx) { 4 }
+                            Surface(shape = RoundedCornerShape(12.dp), color = p.cardAlt, modifier = Modifier.fillMaxWidth()) {
+                                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(outcome, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = p.text)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        (1..5).forEach { star ->
+                                            Icon(
+                                                imageVector = Icons.Default.Star,
+                                                contentDescription = "$star stars",
+                                                tint = if (star <= currentStar) Color(0xFFF59E0B) else p.muted.copy(alpha = 0.35f),
+                                                modifier = Modifier
+                                                    .size(22.dp)
+                                                    .clickable {
+                                                        val mutable = loRatings.toMutableList()
+                                                        if (idx < mutable.size) mutable[idx] = star
+                                                        loRatings = mutable
+                                                    }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        when {
+                            !isSubmitted -> {
+                                SparcPrimaryButton(
+                                    text = if (chapter.quizMode == QuizReleaseMode.DELAYED_PUBLISH && !isAnswerReleased) {
+                                        tr("🔒 উত্তরপত্র লক ও নিরাপদে জমা দিন ($answeredCount/${chapter.questions.size})", "🔒 Lock & Submit Answers ($answeredCount/${chapter.questions.size})")
+                                    } else {
+                                        tr("✅ অনুশীলনী জমা দিন ও ফলাফল দেখুন ($answeredCount/${chapter.questions.size})", "✅ Submit Exercises & View Scorecard ($answeredCount/${chapter.questions.size})")
+                                    },
+                                    onClick = {
+                                        if (progress.stage.step < ProgressStage.READING_COMPLETED.step) {
+                                            repository.declareReadingCompleted(chapter)
+                                        }
+                                        repository.submitExercises(chapter, draftAnswers, isReattempt = false)
+                                        repository.submitSelfRatings(chapter, loRatings)
+                                        uiStage = "result"
+                                    }
+                                )
+                            }
+                            reattemptMode -> {
+                                SparcPrimaryButton(
+                                    text = tr("🔄 পুনঃচেষ্টা জমা দিন (১/১ সুযোগ)", "🔄 Submit Reattempt (1/1 Chance)"),
+                                    onClick = {
+                                        repository.submitExercises(chapter, draftAnswers, isReattempt = true)
+                                        reattemptMode = false
+                                        uiStage = "result"
+                                    }
+                                )
+                            }
+                            else -> {
+                                SparcPrimaryButton(
+                                    text = tr("📊 ফলাফল স্ক্রিনে ফিরে যান", "📊 Back to Scorecard"),
+                                    onClick = { uiStage = "result" }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ====================================================================
+        // STAGE 3: RESULT VIEW — DELAYED LOCK RECEIPT vs VISUAL SCORECARD (MOCKUP 3)
+        // ====================================================================
+        if (uiStage == "result") {
+            if (!isAnswerReleased) {
+                // CASE A: DELAYED PUBLISH LOCKED SUBMISSION RECEIPT (Mockup 3 Left)
+                item {
+                    SparcScholarlyCard(borderColor = Color(0xFFF59E0B)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = Color(0xFFFEF3C7),
+                                modifier = Modifier.size(52.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text("🛡️", fontSize = 24.sp)
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    tr("✅ আপনার উত্তরপত্র নিরাপদে জমা হয়েছে!", "✅ Your Answer Sheet is Safely Submitted!"),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = p.text,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                                Text(
+                                    tr(
+                                        "অধ্যায় ${chapter.chapterNo} • মোট জমাকৃত উত্তর: $answeredCount / ${chapter.questions.size}টি",
+                                        "Chapter ${chapter.chapterNo} • Submitted Answers: $answeredCount / ${chapter.questions.size}"
+                                    ),
+                                    fontSize = 12.sp,
+                                    color = p.muted
+                                )
+                            }
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = Color(0xFFFFFBEB),
+                            border = BorderStroke(1.dp, Color(0xFFFCD34D)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    tr("🔒 উত্তরপত্র ও নম্বর বর্তমানে গোপন রাখা হয়েছে", "🔒 Answer Key & Scores Are Currently Locked"),
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 13.sp,
+                                    color = Color(0xFF92400E)
+                                )
+                                if (chapter.answerPublishAtEpochMs != null) {
+                                    val diff = chapter.answerPublishAtEpochMs - nowEpochMs
+                                    Text(
+                                        tr(
+                                            "⏳ উত্তরপত্র ও ফলাফল প্রকাশিত হবে: ${formatCountdownRemaining(diff, false)} (${chapter.answerPublishAtLabel})",
+                                            "⏳ Unlocks in: ${formatCountdownRemaining(diff, true)} (${chapter.answerPublishAtLabel})"
+                                        ),
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.5.sp,
+                                        color = Color(0xFFB45309)
+                                    )
+                                } else {
+                                    Text(
+                                        tr(
+                                            "মেন্টর বা অ্যাডমিন উত্তরপত্র পাবলিশ করার সাথে সাথেই আপনার অ্যাপে রিয়েল-টাইমে ফলাফল ও সঠিক উত্তর আনলক হয়ে যাবে।",
+                                            "Your scorecard and answer key will unlock automatically in real time as soon as the Mentor/Admin publishes results."
+                                        ),
+                                        fontSize = 12.sp,
+                                        color = Color(0xFF92400E)
                                     )
                                 }
                             }
@@ -759,35 +1424,244 @@ private fun QuizAndCalibrationView(
                     }
                 }
 
-                when {
-                    !isSubmitted && chapter.questions.isNotEmpty() -> {
-                        SparcPrimaryButton(
-                            text = tr("✅ অনুশীলনী জমা দিন ও Answer Key খুলুন", "✅ Submit Exercises & Unlock Answer Key"),
-                            onClick = {
-                                if (progress.stage.step < ProgressStage.READING_COMPLETED.step) {
-                                    repository.declareReadingCompleted(chapter)
+                // Student's own submitted answers (read-only receipt without leaking answer keys)
+                items(chapter.questions.size, key = { "locked-rec-${chapter.questions[it].id}" }) { idx ->
+                    val q = chapter.questions[idx]
+                    TemplateExerciseQuestionCard(
+                        q = q,
+                        currentAnswer = draftAnswers[q.id].orEmpty(),
+                        isLocked = true,
+                        showUnlockedKey = false,
+                        awardedMarks = null,
+                        openScore = null,
+                        shuffleOptions = false,
+                        shuffleSeed = 0,
+                        instantCheckOutcome = null,
+                        canCheckInstant = false,
+                        isCheckingInstant = false,
+                        onTriggerInstantCheck = {},
+                        onAnswerChange = {}
+                    )
+                }
+            } else {
+                // CASE B: UNLOCKED VISUAL ANALYTICS SCORECARD (Mockup 3 Right)
+                val effectiveAwardedByQ = chapter.questions.filter { it.isAutoScored }.associate { q ->
+                    val stored = progress.awardedMarksByQuestion[q.id]
+                    val computed = stored ?: SparcDomainEngine.gradeAutoQuestions(
+                        listOf(q),
+                        mapOf(q.id to draftAnswers[q.id].orEmpty())
+                    ).autoScore
+                    q.id to computed
+                }
+                val totalAutoEarned = if (progress.autoScore > 0 || effectiveAwardedByQ.values.sum() == 0) {
+                    progress.autoScore
+                } else {
+                    effectiveAwardedByQ.values.sum()
+                }
+                val autoPct = if (autoMaxMarks > 0) (totalAutoEarned.toFloat() / autoMaxMarks.toFloat()).coerceIn(0f, 1f) else 1f
+                val wrongQuestions = chapter.questions.filter { q ->
+                    q.isAutoScored && (effectiveAwardedByQ[q.id] ?: 0) < q.maxMarks
+                }
+
+                item {
+                    SparcScholarlyCard {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.size(82.dp)) {
+                                CircularProgressIndicator(
+                                    progress = { autoPct },
+                                    modifier = Modifier.fillMaxSize(),
+                                    color = if (autoPct >= 0.6f) Color(0xFF10B981) else Color(0xFFF59E0B),
+                                    trackColor = p.border.copy(alpha = 0.35f),
+                                    strokeWidth = 8.dp
+                                )
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text(
+                                        "${(autoPct * 100).toInt()}%",
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 16.sp,
+                                        color = p.text
+                                    )
+                                    Text(
+                                        "$totalAutoEarned/$autoMaxMarks",
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = p.muted
+                                    )
                                 }
-                                repository.submitExercises(chapter, draftAnswers, isReattempt = false)
-                                repository.submitSelfRatings(chapter, loRatings)
                             }
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    tr("🎉 ফলাফল ও উত্তরপত্র আনলক হয়েছে!", "🎉 Scorecard & Answer Key Unlocked!"),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = p.primary,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                                Text(
+                                    tr(
+                                        "অটো-স্কোর (A–E): $totalAutoEarned / $autoMaxMarks • মেন্টর স্কোর (F–J): ${progress.supervisorScore?.let { "$it / $openMaxMarks" } ?: "অপেক্ষমাণ"}",
+                                        "Auto (A–E): $totalAutoEarned / $autoMaxMarks • Mentor (F–J): ${progress.supervisorScore?.let { "$it / $openMaxMarks" } ?: "Pending"}"
+                                    ),
+                                    fontSize = 12.sp,
+                                    color = p.text,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+
+                        // Horizontal Category Accuracy Bars
+                        val groupBars = listOf(
+                            Triple(
+                                tr("✏️ শূন্যস্থান ও এক কথায় (A–B)", "✏️ Fill & One-Word (A–B)"),
+                                autoQuestions.filter { resolveQuestionMeta(it).key in listOf("fill_blank", "one_word") },
+                                Color(0xFF2563EB)
+                            ),
+                            Triple(
+                                tr("🔘 MCQ ও সত্য/মিথ্যা (C–D)", "🔘 MCQ & True/False (C–D)"),
+                                autoQuestions.filter { resolveQuestionMeta(it).key in listOf("mcq", "true_false") },
+                                Color(0xFF7C3AED)
+                            ),
+                            Triple(
+                                tr("🔗 মিলকরণ (E)", "🔗 Matching (E)"),
+                                autoQuestions.filter { resolveQuestionMeta(it).key == "matching" },
+                                Color(0xFF0D9488)
+                            )
+                        )
+                        groupBars.forEach { (barTitle, qList, barColor) ->
+                            if (qList.isNotEmpty()) {
+                                val earned = qList.sumOf { effectiveAwardedByQ[it.id] ?: 0 }
+                                val max = qList.sumOf { it.maxMarks }.coerceAtLeast(1)
+                                val ratio = (earned.toFloat() / max.toFloat()).coerceIn(0f, 1f)
+                                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(barTitle, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = p.text)
+                                        Text("$earned / $max", fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold, color = barColor)
+                                    }
+                                    LinearProgressIndicator(
+                                        progress = { ratio },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(6.dp)
+                                            .clip(RoundedCornerShape(50)),
+                                        color = barColor,
+                                        trackColor = p.border.copy(alpha = 0.3f)
+                                    )
+                                }
+                            }
+                        }
+
+                        if (!progress.reattemptUsed && autoQuestions.isNotEmpty()) {
+                            OutlinedButton(
+                                onClick = {
+                                    reattemptMode = true
+                                    currentQIdx = 0
+                                    uiStage = "player"
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    tr("অটো-কুইজ পুনঃচেষ্টা করুন (১ বার সুযোগ)", "Reattempt Auto-Quiz (1 Chance)"),
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.5.sp
+                                )
+                            }
+                        }
+
+                        // Result Filter Tabs: সব প্রশ্ন | শুধু ভুল উত্তর | শিখনফল রেটিং
+                        SparcSegmentedPills(
+                            options = listOf(
+                                tr("সব প্রশ্ন (${chapter.questions.size})", "All (${chapter.questions.size})"),
+                                tr("শুধু ভুল (${wrongQuestions.size})", "Wrong (${wrongQuestions.size})"),
+                                tr("⭐ শিখনফল", "⭐ LO Rating")
+                            ),
+                            selectedIndex = resultFilterTab,
+                            onSelect = { resultFilterTab = it }
                         )
                     }
-                    reattemptMode -> {
-                        SparcPrimaryButton(
-                            text = tr("🔄 পুনঃচেষ্টা জমা দিন (১/১ সুযোগ)", "🔄 Submit Reattempt (1/1 Chance)"),
-                            onClick = {
-                                repository.submitExercises(chapter, draftAnswers, isReattempt = true)
-                                reattemptMode = false
+                }
+
+                when (resultFilterTab) {
+                    2 -> {
+                        item {
+                            SparcScholarlyCard {
+                                Text(
+                                    tr("⭐ শিখনফল আত্মমূল্যায়ন (LO Self-Calibration)", "⭐ Learning Objective Self-Calibration"),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = p.text
+                                )
+                                outcomesList.forEachIndexed { idx, outcome ->
+                                    val currentStar = loRatings.getOrElse(idx) { 4 }
+                                    Surface(shape = RoundedCornerShape(12.dp), color = p.cardAlt, modifier = Modifier.fillMaxWidth()) {
+                                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Text(outcome, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = p.text)
+                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                (1..5).forEach { star ->
+                                                    Icon(
+                                                        imageVector = Icons.Default.Star,
+                                                        contentDescription = "$star stars",
+                                                        tint = if (star <= currentStar) Color(0xFFF59E0B) else p.muted.copy(alpha = 0.35f),
+                                                        modifier = Modifier
+                                                            .size(22.dp)
+                                                            .clickable {
+                                                                val mutable = loRatings.toMutableList()
+                                                                if (idx < mutable.size) mutable[idx] = star
+                                                                loRatings = mutable
+                                                            }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                SparcPrimaryButton(
+                                    text = tr("⭐ শিখনফল রেটিং সংরক্ষণ করুন", "⭐ Save Self-Calibration Ratings"),
+                                    onClick = { repository.submitSelfRatings(chapter, loRatings) }
+                                )
                             }
-                        )
+                        }
                     }
+
                     else -> {
-                        SparcPrimaryButton(
-                            text = tr("⭐ শিখনফল রেটিং সংরক্ষণ করুন", "⭐ Save Self-Calibration Ratings"),
-                            onClick = {
-                                repository.submitSelfRatings(chapter, loRatings)
+                        val displayList = if (resultFilterTab == 1) wrongQuestions else chapter.questions
+                        if (displayList.isEmpty()) {
+                            item {
+                                SparcScholarlyCard {
+                                    Text(
+                                        tr("🎉 অভিনন্দন! অটো-স্কোরড অংশে আপনার কোনো ভুল উত্তর নেই!", "🎉 Awesome! You have zero wrong auto-scored answers!"),
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFF059669)
+                                    )
+                                }
                             }
-                        )
+                        } else {
+                            items(displayList.size, key = { "res-q-${displayList[it].id}" }) { idx ->
+                                val q = displayList[idx]
+                                TemplateExerciseQuestionCard(
+                                    q = q,
+                                    currentAnswer = draftAnswers[q.id].orEmpty(),
+                                    isLocked = true,
+                                    showUnlockedKey = true,
+                                    awardedMarks = if (q.isAutoScored) effectiveAwardedByQ[q.id] else null,
+                                    openScore = progress.openQuestionScores[q.id],
+                                    shuffleOptions = false,
+                                    shuffleSeed = 0,
+                                    instantCheckOutcome = null,
+                                    canCheckInstant = false,
+                                    isCheckingInstant = false,
+                                    onTriggerInstantCheck = {},
+                                    onAnswerChange = {}
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -801,15 +1675,29 @@ private fun TemplateExerciseQuestionCard(
     q: AssessmentQuestion,
     currentAnswer: String,
     isLocked: Boolean,
-    isSubmitted: Boolean,
+    showUnlockedKey: Boolean,
     awardedMarks: Int?,
     openScore: Int?,
+    shuffleOptions: Boolean,
+    shuffleSeed: Int,
+    instantCheckOutcome: InstantQuestionCheckOutcome?,
+    canCheckInstant: Boolean,
+    isCheckingInstant: Boolean,
+    onTriggerInstantCheck: () -> Unit,
     onAnswerChange: (String) -> Unit
 ) {
     val p = LocalSparcPalette.current
     val meta = remember(q.id, q.categoryLabel, q.sectionCode, q.options.size) { resolveQuestionMeta(q) }
     val primaryBn = remember(q.id, q.promptBn, q.promptEn, q.bookPageRef) { cleanQuestionPromptBn(q) }
     val showEn = q.promptEn.isNotBlank() && q.promptEn.trim() != primaryBn.trim()
+
+    val displayedOptions = remember(q.id, q.options, shuffleOptions, shuffleSeed) {
+        if (shuffleOptions && meta.key == "mcq" && q.options.size > 1) {
+            q.options.shuffled(Random(shuffleSeed))
+        } else {
+            q.options
+        }
+    }
 
     val diffLower = q.difficulty.lowercase()
     val diffBadge = when {
@@ -862,7 +1750,7 @@ private fun TemplateExerciseQuestionCard(
             Surface(shape = RoundedCornerShape(50), color = p.cardAlt, border = BorderStroke(0.5.dp, p.border)) {
                 Text(tr("মান: ${q.maxMarks}", "Marks: ${q.maxMarks}"), color = p.text, fontSize = 10.5.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
             }
-            if (isSubmitted && q.isAutoScored && awardedMarks != null) {
+            if (showUnlockedKey && q.isAutoScored && awardedMarks != null) {
                 val ok = awardedMarks >= q.maxMarks
                 val partial = awardedMarks in 1 until q.maxMarks
                 val bg = when {
@@ -883,7 +1771,7 @@ private fun TemplateExerciseQuestionCard(
                 Surface(shape = RoundedCornerShape(50), color = bg) {
                     Text(label, color = fg, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp))
                 }
-            } else if (isSubmitted && !q.isAutoScored) {
+            } else if (showUnlockedKey && !q.isAutoScored) {
                 Surface(shape = RoundedCornerShape(50), color = Color(0xFFE0F2FE)) {
                     Text(
                         if (openScore != null) tr("🎓 মেন্টর: $openScore/${q.maxMarks}", "🎓 Mentor: $openScore/${q.maxMarks}")
@@ -897,7 +1785,7 @@ private fun TemplateExerciseQuestionCard(
             }
         }
 
-        // Bilingual Question Prompt (with live blank preview for Fill-in-the-Blank)
+        // Bilingual Question Prompt (with live inline sentence pill for Fill-in-the-Blank)
         if (meta.key == "fill_blank") {
             val fillDisplay = currentAnswer.trim().ifBlank { tr(" [ শূন্যস্থান ] ", " [ blank ] ") }
             val annotatedBn = buildAnnotatedString {
@@ -1007,43 +1895,87 @@ private fun TemplateExerciseQuestionCard(
                 }
                 val pairMap = remember(currentAnswer) { parseMatchingMap(currentAnswer) }
 
+                // Right Column Visual Reference Cards
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = p.cardAlt,
-                    border = BorderStroke(0.5.dp, p.border),
+                    shape = RoundedCornerShape(14.dp),
+                    color = p.primarySoft.copy(alpha = 0.55f),
+                    border = BorderStroke(1.dp, p.primary.copy(alpha = 0.35f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            tr("ডান কলামের বিকল্পসমূহ:", "Right-column choices:"),
-                            fontWeight = FontWeight.Bold,
+                            tr("🔗 ডান কলাম (বিকল্পসমূহ):", "🔗 Column B (Choices):"),
+                            fontWeight = FontWeight.ExtraBold,
                             fontSize = 11.5.sp,
                             color = p.primary
                         )
                         rightChoices.forEach { (key, cleanTxt) ->
-                            Text("(${key.uppercase()}) $cleanTxt", fontSize = 12.sp, color = p.text)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Surface(shape = RoundedCornerShape(6.dp), color = p.primary) {
+                                    Text(
+                                        key.uppercase(),
+                                        color = Color.White,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 11.sp,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                }
+                                Text(cleanTxt, fontSize = 12.sp, color = p.text, fontWeight = FontWeight.Medium)
+                            }
                         }
                     }
                 }
 
+                // 2-Column Visual Connector Rows (1 -> C)
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     leftItems.forEach { (num, lbl) ->
                         val pickedKey = pairMap[num].orEmpty()
+                        val matchedText = rightChoices.find { it.first == pickedKey }?.second
                         Surface(
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(14.dp),
                             color = p.cardAlt,
+                            border = BorderStroke(1.dp, if (pickedKey.isNotBlank()) p.primary else p.border),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(
                                 modifier = Modifier.padding(10.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Text(
-                                    "($num) $lbl",
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 12.5.sp,
-                                    color = p.text
-                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        "($num) $lbl",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.5.sp,
+                                        color = p.text,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (pickedKey.isNotBlank()) {
+                                        Surface(shape = RoundedCornerShape(50), color = Color(0xFFD1FAE5)) {
+                                            Text(
+                                                text = "$num → ${pickedKey.uppercase()}",
+                                                color = Color(0xFF065F46),
+                                                fontWeight = FontWeight.ExtraBold,
+                                                fontSize = 11.sp,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                if (!matchedText.isNullOrBlank()) {
+                                    Text(
+                                        "↳ (${pickedKey.uppercase()}) $matchedText",
+                                        fontSize = 11.5.sp,
+                                        color = p.primary,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     rightChoices.forEach { (rKey, _) ->
                                         val active = pickedKey == rKey
@@ -1076,20 +2008,10 @@ private fun TemplateExerciseQuestionCard(
                         }
                     }
                 }
-
-                Text(
-                    tr(
-                        "আপনার মিলকরণ উত্তর: ${currentAnswer.ifBlank { "এখনো নির্বাচন করা হয়নি" }}",
-                        "Your matching pairs: ${currentAnswer.ifBlank { "Not selected yet" }}"
-                    ),
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = p.primary
-                )
             }
 
             "mcq" -> {
-                q.options.forEachIndexed { oIdx, opt ->
+                displayedOptions.forEachIndexed { oIdx, opt ->
                     val letter = ('A' + oIdx)
                     val selected = currentAnswer == opt
                     Surface(
@@ -1143,8 +2065,59 @@ private fun TemplateExerciseQuestionCard(
             }
         }
 
-        // Unlocked Answer Key & Supervisor Model Points
-        if (isSubmitted && (!q.lockedCorrectAnswer.isNullOrBlank() || q.explanationBn.isNotBlank() || q.supervisorModelPoints.isNotEmpty())) {
+        // Per-Question Instant Check Trigger & Feedback (Mode 1: INSTANT_PER_QUESTION)
+        if (canCheckInstant && q.isAutoScored) {
+            OutlinedButton(
+                onClick = onTriggerInstantCheck,
+                enabled = currentAnswer.isNotBlank() && !isCheckingInstant,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = if (isCheckingInstant) {
+                        tr("⏳ যাচাই হচ্ছে...", "⏳ Checking...")
+                    } else {
+                        tr("⚡ সাথে সাথে উত্তর যাচাই করুন", "⚡ Check Answer Instantly")
+                    },
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.5.sp
+                )
+            }
+        }
+
+        if (instantCheckOutcome != null && !instantCheckOutcome.locked && !showUnlockedKey) {
+            val ok = instantCheckOutcome.isCorrect
+            val bg = if (ok) Color(0xFFD1FAE5) else Color(0xFFFEE2E2)
+            val fg = if (ok) Color(0xFF065F46) else Color(0xFF991B1B)
+            Surface(shape = RoundedCornerShape(12.dp), color = bg, modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = if (ok) {
+                            tr("✓ চমৎকার! আপনার উত্তর সঠিক (+${instantCheckOutcome.awardedMarks ?: q.maxMarks}/${instantCheckOutcome.maxMarks})", "✓ Correct Answer! (+${instantCheckOutcome.awardedMarks ?: q.maxMarks}/${instantCheckOutcome.maxMarks})")
+                        } else {
+                            tr("✗ উত্তরটি সঠিক হয়নি (${instantCheckOutcome.awardedMarks ?: 0}/${instantCheckOutcome.maxMarks})", "✗ Not quite right (${instantCheckOutcome.awardedMarks ?: 0}/${instantCheckOutcome.maxMarks})")
+                        },
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 12.5.sp,
+                        color = fg
+                    )
+                    if (instantCheckOutcome.correctAnswer.isNotBlank()) {
+                        Text(
+                            tr("সঠিক উত্তর: ${instantCheckOutcome.correctAnswer.replace("|", " অথবা ")}", "Correct Answer: ${instantCheckOutcome.correctAnswer.replace("|", " or ")}"),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp,
+                            color = fg
+                        )
+                    }
+                    if (instantCheckOutcome.explanationBn.isNotBlank()) {
+                        Text(instantCheckOutcome.explanationBn, fontSize = 11.5.sp, color = fg)
+                    }
+                }
+            }
+        }
+
+        // Unlocked Answer Key & Supervisor Model Points (Only when showUnlockedKey == true!)
+        if (showUnlockedKey && (!q.lockedCorrectAnswer.isNullOrBlank() || q.explanationBn.isNotBlank() || q.supervisorModelPoints.isNotEmpty())) {
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = p.primarySoft,
@@ -1466,11 +2439,182 @@ private fun MentorGradingAndPeerBuddyView(
         state.circleMemberProgress.filter { it.needsSupport || it.redFlagIndicators.isNotEmpty() || it.calibrationFlags.isNotEmpty() }
     }
 
+    var draftQuizMode by remember(chapter.id, chapter.quizMode) { mutableStateOf(chapter.quizMode) }
+    var draftTimerMin by remember(chapter.id, chapter.quizTimeLimitMinutes) { mutableIntStateOf(chapter.quizTimeLimitMinutes) }
+    var draftShuffle by remember(chapter.id, chapter.shuffleOptions) { mutableStateOf(chapter.shuffleOptions) }
+    val submittedCount = remember(state.circleMemberProgress, chapter.chapterNo) {
+        state.circleMemberProgress.count {
+            it.chapterNo == chapter.chapterNo && it.stage.step >= ProgressStage.EXERCISES_SUBMITTED.step
+        }
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        // Mockup 4: Quiz Mode & 1-Click Live Answer Key Publish Console
+        item {
+            SparcScholarlyCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            tr("🎛️ কুইজ মোড ও উত্তরপত্র পাবলিশ কনসোল", "🎛️ Quiz Mode & Answer Key Publish Console"),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = p.primary,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        Text(
+                            tr(
+                                "অধ্যায় ${chapter.chapterNo} • কোহর্টে জমা দিয়েছে: $submittedCount জন গবেষক",
+                                "Ch ${chapter.chapterNo} • Submitted in cohort: $submittedCount researcher(s)"
+                            ),
+                            fontSize = 11.5.sp,
+                            color = p.muted
+                        )
+                    }
+                    val releasedNow = chapter.isAnswerReleased()
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = if (releasedNow) Color(0xFFD1FAE5) else Color(0xFFFEF3C7)
+                    ) {
+                        Text(
+                            text = if (releasedNow) tr("🔓 উন্মুক্ত", "🔓 Released") else tr("🔒 লকড", "🔒 Locked"),
+                            color = if (releasedNow) Color(0xFF065F46) else Color(0xFF92400E),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+
+                // 3 Selectable Quiz Release Mode Cards
+                QuizReleaseMode.entries.forEach { mode ->
+                    val chosen = draftQuizMode == mode
+                    val desc = when (mode) {
+                        QuizReleaseMode.INSTANT_PER_QUESTION ->
+                            tr("শিক্ষার্থী প্রতি প্রশ্নে সাথে সাথে সঠিক উত্তর ও ব্যাখ্যা যাচাই করতে পারবে।", "Students can check each question immediately during practice.")
+                        QuizReleaseMode.INSTANT_ON_SUBMIT ->
+                            tr("পুরো অনুশীলনী জমা দেওয়ার সাথে সাথেই নম্বর ও উত্তরপত্র খুলে যাবে।", "Scorecard and answer key unlock right upon final submission.")
+                        QuizReleaseMode.DELAYED_PUBLISH ->
+                            tr("জমা দেওয়ার পর উত্তর লক থাকবে; মেন্টর পাবলিশ করলেই সবার অ্যাপে আনলক হবে।", "Answers stay locked until Mentor/Admin clicks Publish Live.")
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (chosen) p.primarySoft else p.cardAlt,
+                        border = BorderStroke(1.5.dp, if (chosen) p.primary else p.border),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { draftQuizMode = mode }
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "${mode.badgeEmoji} ${tr(mode.labelBn, mode.labelEn)}",
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 12.5.sp,
+                                color = if (chosen) p.primarySoftText else p.text
+                            )
+                            Text(
+                                text = desc,
+                                fontSize = 11.sp,
+                                color = if (chosen) p.primarySoftText.copy(alpha = 0.85f) else p.muted
+                            )
+                        }
+                    }
+                }
+
+                // Timer Presets + Shuffle Options Row
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    listOf(0, 15, 25, 40).forEach { mins ->
+                        val active = draftTimerMin == mins
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (active) p.primary else p.cardAlt,
+                            border = BorderStroke(1.dp, if (active) p.primary else p.border),
+                            modifier = Modifier.clickable { draftTimerMin = mins }
+                        ) {
+                            Text(
+                                text = if (mins == 0) tr("⏱ ফ্রি", "⏱ Free") else "⏱ ${mins}m",
+                                color = if (active) Color.White else p.text,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.weight(1f))
+                    FilterChip(
+                        selected = draftShuffle,
+                        onClick = { draftShuffle = !draftShuffle },
+                        label = { Text(tr("🔀 শাফল", "🔀 Shuffle"), fontSize = 11.sp) }
+                    )
+                }
+
+                // Save Quiz Settings vs 1-Click Live Publish Buttons
+                if (draftQuizMode == QuizReleaseMode.DELAYED_PUBLISH) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                repository.updateChapterQuizSettings(
+                                    chapter = chapter,
+                                    quizMode = QuizReleaseMode.DELAYED_PUBLISH,
+                                    publishAnswerNow = false,
+                                    timeLimitMinutes = draftTimerMin,
+                                    shuffleOptions = draftShuffle
+                                )
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(tr("🔒 উত্তর লক রাখুন", "🔒 Keep Locked"), fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
+                        }
+                        Button(
+                            onClick = {
+                                repository.updateChapterQuizSettings(
+                                    chapter = chapter,
+                                    quizMode = QuizReleaseMode.DELAYED_PUBLISH,
+                                    publishAnswerNow = true,
+                                    timeLimitMinutes = draftTimerMin,
+                                    shuffleOptions = draftShuffle
+                                )
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF059669)),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1.35f)
+                        ) {
+                            Text(
+                                tr("🔓 এখনই উত্তরপত্র পাবলিশ করুন", "🔓 Publish Answers Live"),
+                                color = Color.White,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 11.5.sp
+                            )
+                        }
+                    }
+                } else {
+                    SparcPrimaryButton(
+                        text = tr("💾 কুইজ মোড ও সেটিংস সংরক্ষণ করুন", "💾 Save Quiz Mode & Settings"),
+                        onClick = {
+                            repository.updateChapterQuizSettings(
+                                chapter = chapter,
+                                quizMode = draftQuizMode,
+                                publishAnswerNow = true,
+                                timeLimitMinutes = draftTimerMin,
+                                shuffleOptions = draftShuffle
+                            )
+                        }
+                    )
+                }
+            }
+        }
+
         if (strugglingRows.isNotEmpty()) {
             item {
                 SparcScholarlyCard(borderColor = SparcCrimson.copy(alpha = 0.5f)) {

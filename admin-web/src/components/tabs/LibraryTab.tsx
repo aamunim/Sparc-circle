@@ -15,6 +15,7 @@ import {
 } from "@/lib/wordSync";
 import { Btn, Card, Empty, ErrorBox, Loading, Pill, SectionTitle, inputCls } from "@/components/ui";
 import ExcelBookImporter from "@/components/tabs/ExcelBookImporter";
+import QuizPublishConsoleCard from "@/components/tabs/QuizPublishConsoleCard";
 import type { TabProps } from "@/components/SparcAdminPortal";
 
 interface BookRow {
@@ -202,7 +203,7 @@ export default function LibraryTab({ me, notify }: TabProps) {
         )}
         {canEdit && (
           <SubNavBtn active={subView === "quiz_importer"} onClick={() => setSubView("quiz_importer")} icon={FileQuestion}>
-            অধ্যায়ভিত্তিক কুইজ ও প্রশ্ন ইমপোর্ট
+            কুইজ মোড, পাবলিশ ও প্রশ্ন ইমপোর্ট
           </SubNavBtn>
         )}
       </div>
@@ -269,7 +270,7 @@ export default function LibraryTab({ me, notify }: TabProps) {
       )}
 
       {/* =====================================================================
-          SUB-VIEW 3: CHAPTER QUIZ & TEMPLATE IMPORTER
+          SUB-VIEW 3: CHAPTER QUIZ MODE, PUBLISH CONSOLE & TEMPLATE IMPORTER
       ===================================================================== */}
       {subView === "quiz_importer" && canEdit && (
         books.length === 0 ? (
@@ -278,14 +279,17 @@ export default function LibraryTab({ me, notify }: TabProps) {
             {isAdmin && <Btn onClick={() => setSubView("new_book")}>+ নতুন বই তৈরি করুন</Btn>}
           </Card>
         ) : (
-          <TemplateImporter
-            books={books}
-            chaptersByBook={chapters}
-            initialBookId={selectedBookId}
-            initialChapterNo={selectedChapterNo}
-            notify={notify}
-            onImported={load}
-          />
+          <div className="space-y-4">
+            <QuizPublishConsoleCard notify={notify} onChanged={load} />
+            <TemplateImporter
+              books={books}
+              chaptersByBook={chapters}
+              initialBookId={selectedBookId}
+              initialChapterNo={selectedChapterNo}
+              notify={notify}
+              onImported={load}
+            />
+          </div>
         )
       )}
 
