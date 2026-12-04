@@ -27,15 +27,24 @@ import type {
   WebChapter,
   WebCircle,
   WebCustomization,
+  WebGamifiedRun,
+  WebProfile,
   WebProgress,
   WebQuestion,
+  WebQuizDuel,
   WebSession,
 } from "@/lib/webappData";
 import { Btn, Card, Empty, Pill, inputCls } from "@/components/ui";
+import GamifiedPracticeArena from "@/components/webapp/GamifiedPracticeArena";
 
 interface Props {
   myUid: string;
   myName: string;
+  myPoints?: number;
+  myBadges?: string[];
+  profiles?: WebProfile[];
+  gamifiedRuns?: WebGamifiedRun[];
+  quizDuels?: WebQuizDuel[];
   customization: WebCustomization;
   books: WebBook[];
   circles: WebCircle[];
@@ -249,6 +258,11 @@ function formatCountdownUntil(isoTarget: string | null | undefined, nowMs: numbe
 export default function WebPracticeAndLive({
   myUid,
   myName,
+  myPoints = 0,
+  myBadges = [],
+  profiles = [],
+  gamifiedRuns = [],
+  quizDuels = [],
   customization,
   books,
   circles,
@@ -1227,8 +1241,9 @@ export default function WebPracticeAndLive({
           <Empty>এই বইয়ে এখনো কোনো অনুশীলনী যুক্ত করা হয়নি।</Empty>
         ) : stageScreen === "launchpad" ? (
           /* =================================================================
-             SCREEN 1: EXERCISE STUDIO 2.0 LAUNCHPAD (MOCKUP 1)
+             SCREEN 1: EXERCISE STUDIO 2.0 LAUNCHPAD + GAMIFIED ARCADE
              ================================================================= */
+          <div className="space-y-5">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
             {/* Left Column: Reading Section Checklist + Circular Progress Ring */}
             <Card className="lg:col-span-4 flex flex-col justify-between space-y-4">
@@ -1439,6 +1454,23 @@ export default function WebPracticeAndLive({
                 )}
               </div>
             </Card>
+          </div>
+
+          <GamifiedPracticeArena
+            myUid={myUid}
+            myName={myName}
+            myPoints={myPoints}
+            myBadges={myBadges}
+            chapter={activeChapter}
+            activeCircle={activeCircle}
+            profiles={profiles}
+            currentProgress={currentProgress}
+            gamifiedRuns={gamifiedRuns}
+            quizDuels={quizDuels}
+            isAnswerReleased={isAnswerReleased}
+            notify={notify}
+            onRefresh={onRefresh}
+          />
           </div>
         ) : stageScreen === "player" ? (
           /* =================================================================
@@ -1908,6 +1940,22 @@ export default function WebPracticeAndLive({
                 )}
               </div>
             )}
+
+            <GamifiedPracticeArena
+              myUid={myUid}
+              myName={myName}
+              myPoints={myPoints}
+              myBadges={myBadges}
+              chapter={activeChapter}
+              activeCircle={activeCircle}
+              profiles={profiles}
+              currentProgress={currentProgress}
+              gamifiedRuns={gamifiedRuns}
+              quizDuels={quizDuels}
+              isAnswerReleased={isAnswerReleased}
+              notify={notify}
+              onRefresh={onRefresh}
+            />
           </div>
         )
       ) : (

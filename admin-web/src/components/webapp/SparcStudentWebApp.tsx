@@ -206,6 +206,8 @@ export default function SparcStudentWebApp({
           messages: [],
           walletTxs: [],
           bookOrders: [],
+          gamifiedRuns: [],
+          quizDuels: [],
         };
         setSnapshot(guestSnap);
         setSelectedBookId((prev) => prev || guest.books[0]?.id || "");
@@ -504,6 +506,11 @@ export default function SparcStudentWebApp({
                 <WebPracticeAndLive
                   myUid={snapshot.meProfile.id}
                   myName={snapshot.meProfile.name}
+                  myPoints={snapshot.meProfile.points}
+                  myBadges={snapshot.meProfile.earnedBadges}
+                  profiles={snapshot.profiles}
+                  gamifiedRuns={snapshot.gamifiedRuns}
+                  quizDuels={snapshot.quizDuels}
                   customization={snapshot.customization}
                   books={snapshot.books}
                   circles={snapshot.circles}

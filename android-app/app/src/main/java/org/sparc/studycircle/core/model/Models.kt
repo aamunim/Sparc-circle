@@ -375,6 +375,81 @@ data class InstantQuestionCheckOutcome(
 )
 
 @Serializable
+enum class GamificationMode(
+    val sqlValue: String,
+    val emoji: String,
+    val labelBn: String,
+    val labelEn: String
+) {
+    BLITZ("blitz", "⚡", "র‍্যাপিড ব্লিটজ রাশ", "60s Blitz Rush"),
+    SURVIVAL("survival", "❤️", "৩-হার্টস সারভাইভাল", "3-Hearts Survival"),
+    DUEL("duel", "⚔️", "১v১ সহপাঠী ডুয়েল", "1v1 Peer Duel"),
+    BOSS_REVIEW("boss_review", "👾", "ভুল-সংশোধন বস রেইড", "Mistake Boss Raid"),
+    PUZZLE("puzzle", "🧩", "শব্দ-টাইল ও পেয়ার পাজল", "Word-Tile & Pair Puzzle"),
+    FLASHCARD("flashcard", "🃏", "৩ডি ফ্লিপ ফ্ল্যাশকার্ড", "3D Flip Flashcards");
+}
+
+@Serializable
+data class GamifiedRunItem(
+    val id: String,
+    val userId: String,
+    val userName: String,
+    val circleId: String = "",
+    val chapterId: String,
+    val mode: String = "blitz",
+    val correctCount: Int = 0,
+    val totalQuestions: Int = 0,
+    val maxCombo: Int = 1,
+    val heartsLeft: Int = 3,
+    val durationSeconds: Int = 0,
+    val xpAwarded: Int = 0,
+    val createdAt: String = ""
+)
+
+@Serializable
+data class QuizDuelItem(
+    val id: String,
+    val circleId: String = "",
+    val chapterId: String,
+    val challengerId: String,
+    val challengerName: String,
+    val opponentId: String,
+    val opponentName: String,
+    val questionIds: List<String> = emptyList(),
+    val challengerScore: Int = 0,
+    val challengerTimeSec: Int = 0,
+    val opponentScore: Int? = null,
+    val opponentTimeSec: Int? = null,
+    val totalQuestions: Int = 5,
+    val status: String = "pending",
+    val winnerId: String? = null,
+    val createdAt: String = ""
+)
+
+@Serializable
+data class ArcadePracticeQuestion(
+    val id: String,
+    val questionNo: Int = 1,
+    val sectionCode: String = "A",
+    val category: String = "mcq",
+    val maxMarks: Int = 1,
+    val promptBn: String = "",
+    val promptEn: String = "",
+    val bookPageRef: String = "",
+    val options: List<String> = emptyList(),
+    val correctAnswer: String = "",
+    val explanationBn: String = ""
+)
+
+@Serializable
+data class ArcadePracticeDeck(
+    val lockedForExam: Boolean = false,
+    val arcadeEnabled: Boolean = true,
+    val flashNotes: List<String> = emptyList(),
+    val questions: List<ArcadePracticeQuestion> = emptyList()
+)
+
+@Serializable
 data class ChapterItem(
     val id: String,
     val bookId: String,
@@ -406,7 +481,8 @@ data class ChapterItem(
     val answerPublishAtEpochMs: Long? = null,
     val answerPublishAtLabel: String = "",
     val quizTimeLimitMinutes: Int = 0,
-    val shuffleOptions: Boolean = false
+    val shuffleOptions: Boolean = false,
+    val arcadeEnabled: Boolean = true
 ) {
     fun isAnswerReleased(nowMs: Long = System.currentTimeMillis()): Boolean =
         quizMode != QuizReleaseMode.DELAYED_PUBLISH ||

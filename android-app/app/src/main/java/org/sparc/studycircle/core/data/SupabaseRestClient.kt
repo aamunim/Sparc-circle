@@ -43,7 +43,9 @@ data class LiveWorkspaceSnapshot(
     val walletHistory: List<WalletTransactionItem> = emptyList(),
     val sessions: List<OnlineSessionItem> = emptyList(),
     val supervisionDeals: List<SupervisionDeal> = emptyList(),
-    val appCustomization: AppCustomizationConfig? = null
+    val appCustomization: AppCustomizationConfig? = null,
+    val gamifiedRuns: List<GamifiedRunItem> = emptyList(),
+    val quizDuels: List<QuizDuelItem> = emptyList()
 )
 
 class SupabaseRestClient(
@@ -533,7 +535,8 @@ class SupabaseRestClient(
                     answerPublishAtEpochMs = publishEpochMs,
                     answerPublishAtLabel = publishReadable,
                     quizTimeLimitMinutes = rawTimeLimit,
-                    shuffleOptions = rawShuffle
+                    shuffleOptions = rawShuffle,
+                    arcadeEnabled = o["arcade_enabled"]?.jsonPrimitive?.booleanOrNull ?: true
                 )
             }.groupBy({ it.first }, { it.second })
 
@@ -965,6 +968,60 @@ class SupabaseRestClient(
                 customArr.firstOrNull()?.jsonObject?.let { parseAppCustomization(it) }
             }
 
+            val runsArr = bootArray("gamified_practice_runs") {
+                runCatching { getJsonArray("gamified_practice_runs?select=*&order=created_at.desc&limit=100") }
+                    .getOrElse { JsonArray(emptyList()) }
+            }
+            val liveGamifiedRuns = runsArr.mapNotNull { el ->
+                val o = el.jsonObject
+                val id = o["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                val uid = o["user_id"]?.jsonPrimitive?.contentOrNull ?: ""
+                GamifiedRunItem(
+                    id = id,
+                    userId = uid,
+                    userName = profilesById[uid]?.name ?: "গবেষক",
+                    circleId = o["circle_id"]?.jsonPrimitive?.contentOrNull ?: "",
+                    chapterId = o["chapter_id"]?.jsonPrimitive?.contentOrNull ?: "",
+                    mode = o["mode"]?.jsonPrimitive?.contentOrNull ?: "blitz",
+                    correctCount = o["correct_count"]?.jsonPrimitive?.intOrNull ?: 0,
+                    totalQuestions = o["total_questions"]?.jsonPrimitive?.intOrNull ?: 0,
+                    maxCombo = o["max_combo"]?.jsonPrimitive?.intOrNull ?: 1,
+                    heartsLeft = o["hearts_left"]?.jsonPrimitive?.intOrNull ?: 3,
+                    durationSeconds = o["duration_seconds"]?.jsonPrimitive?.intOrNull ?: 0,
+                    xpAwarded = o["xp_awarded"]?.jsonPrimitive?.intOrNull ?: 0,
+                    createdAt = o["created_at"]?.jsonPrimitive?.contentOrNull ?: ""
+                )
+            }
+
+            val duelsArr = bootArray("quiz_duels") {
+                runCatching { getJsonArray("quiz_duels?select=*&order=created_at.desc&limit=50") }
+                    .getOrElse { JsonArray(emptyList()) }
+            }
+            val liveQuizDuels = duelsArr.mapNotNull { el ->
+                val o = el.jsonObject
+                val id = o["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                val cid = o["challenger_id"]?.jsonPrimitive?.contentOrNull ?: ""
+                val oid = o["opponent_id"]?.jsonPrimitive?.contentOrNull ?: ""
+                QuizDuelItem(
+                    id = id,
+                    circleId = o["circle_id"]?.jsonPrimitive?.contentOrNull ?: "",
+                    chapterId = o["chapter_id"]?.jsonPrimitive?.contentOrNull ?: "",
+                    challengerId = cid,
+                    challengerName = profilesById[cid]?.name ?: "সহপাঠী",
+                    opponentId = oid,
+                    opponentName = profilesById[oid]?.name ?: "সহপাঠী",
+                    questionIds = o["question_ids"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull } ?: emptyList(),
+                    challengerScore = o["challenger_score"]?.jsonPrimitive?.intOrNull ?: 0,
+                    challengerTimeSec = o["challenger_time_sec"]?.jsonPrimitive?.intOrNull ?: 0,
+                    opponentScore = o["opponent_score"]?.let { v -> if (v is JsonNull) null else v.jsonPrimitive.intOrNull },
+                    opponentTimeSec = o["opponent_time_sec"]?.let { v -> if (v is JsonNull) null else v.jsonPrimitive.intOrNull },
+                    totalQuestions = o["total_questions"]?.jsonPrimitive?.intOrNull ?: 5,
+                    status = o["status"]?.jsonPrimitive?.contentOrNull ?: "pending",
+                    winnerId = o["winner_id"]?.let { v -> if (v is JsonNull) null else v.jsonPrimitive.contentOrNull },
+                    createdAt = o["created_at"]?.jsonPrimitive?.contentOrNull ?: ""
+                )
+            }
+
             LiveWorkspaceSnapshot(
                 me = meProfile,
                 peers = peerProfiles,
@@ -986,7 +1043,9 @@ class SupabaseRestClient(
                 walletHistory = liveWallet,
                 sessions = liveSessions,
                 supervisionDeals = liveDeals,
-                appCustomization = liveAppCustom
+                appCustomization = liveAppCustom,
+                gamifiedRuns = liveGamifiedRuns,
+                quizDuels = liveQuizDuels
             )
         }
     }
@@ -2121,7 +2180,8 @@ class SupabaseRestClient(
         answerKeyPublished: Boolean,
         answerPublishAtIso: String? = null,
         timeLimitMinutes: Int = 0,
-        shuffleOptions: Boolean = false
+        shuffleOptions: Boolean = false,
+        arcadeEnabled: Boolean = true
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             check(hasAuthenticatedUser && isUuid(chapterId))
@@ -2138,9 +2198,116 @@ class SupabaseRestClient(
                     }
                     put("p_time_limit_minutes", timeLimitMinutes.coerceAtLeast(0))
                     put("p_shuffle_options", shuffleOptions)
+                    put("p_arcade_enabled", arcadeEnabled)
                 }
             )
             Unit
+        }
+    }
+
+    suspend fun fetchArcadePracticeDeckRemote(chapterId: String): Result<ArcadePracticeDeck> = withContext(Dispatchers.IO) {
+        runCatching {
+            check(isConfigured && isUuid(chapterId))
+            val obj = postRpc(
+                "get_arcade_practice_deck_rpc",
+                buildJsonObject { put("p_chapter_id", chapterId) }
+            ).jsonObject
+            val qs = obj["questions"]?.jsonArray?.mapNotNull { el ->
+                val o = el.jsonObject
+                val qid = o["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                ArcadePracticeQuestion(
+                    id = qid,
+                    questionNo = o["question_no"]?.jsonPrimitive?.intOrNull ?: 1,
+                    sectionCode = o["section_code"]?.jsonPrimitive?.contentOrNull ?: "A",
+                    category = o["category"]?.jsonPrimitive?.contentOrNull?.lowercase() ?: "mcq",
+                    maxMarks = o["max_marks"]?.jsonPrimitive?.intOrNull ?: 1,
+                    promptBn = o["prompt_bn"]?.jsonPrimitive?.contentOrNull ?: "",
+                    promptEn = o["prompt_en"]?.jsonPrimitive?.contentOrNull ?: "",
+                    bookPageRef = o["book_page_ref"]?.jsonPrimitive?.contentOrNull ?: "",
+                    options = o["options"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull } ?: emptyList(),
+                    correctAnswer = o["correct_answer"]?.jsonPrimitive?.contentOrNull ?: "",
+                    explanationBn = o["explanation_bn"]?.jsonPrimitive?.contentOrNull ?: ""
+                )
+            } ?: emptyList()
+
+            ArcadePracticeDeck(
+                lockedForExam = obj["locked_for_exam"]?.jsonPrimitive?.booleanOrNull ?: false,
+                arcadeEnabled = obj["arcade_enabled"]?.jsonPrimitive?.booleanOrNull ?: true,
+                flashNotes = obj["flash_notes"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull } ?: emptyList(),
+                questions = qs
+            )
+        }
+    }
+
+    suspend fun completeGamifiedPracticeRemote(
+        chapterId: String,
+        circleId: String?,
+        mode: String,
+        correctCount: Int,
+        totalQuestions: Int,
+        maxCombo: Int,
+        heartsLeft: Int,
+        durationSeconds: Int
+    ): Result<JsonObject> = withContext(Dispatchers.IO) {
+        runCatching {
+            check(hasAuthenticatedUser && isUuid(chapterId))
+            postRpc(
+                "complete_gamified_practice_rpc",
+                buildJsonObject {
+                    put("p_chapter_id", chapterId)
+                    if (!circleId.isNullOrBlank() && isUuid(circleId)) put("p_circle_id", circleId) else put("p_circle_id", JsonNull)
+                    put("p_mode", mode)
+                    put("p_correct_count", correctCount.coerceAtLeast(0))
+                    put("p_total_questions", totalQuestions.coerceAtLeast(0))
+                    put("p_max_combo", maxCombo.coerceAtLeast(1))
+                    put("p_hearts_left", heartsLeft.coerceAtLeast(0))
+                    put("p_duration_seconds", durationSeconds.coerceAtLeast(1))
+                }
+            ).jsonObject
+        }
+    }
+
+    suspend fun createQuizDuelRemote(
+        chapterId: String,
+        opponentId: String,
+        circleId: String?,
+        questionIds: List<String>,
+        challengerScore: Int,
+        challengerTimeSec: Int,
+        totalQuestions: Int
+    ): Result<JsonObject> = withContext(Dispatchers.IO) {
+        runCatching {
+            check(hasAuthenticatedUser && isUuid(chapterId) && isUuid(opponentId))
+            postRpc(
+                "create_quiz_duel_rpc",
+                buildJsonObject {
+                    put("p_chapter_id", chapterId)
+                    put("p_opponent_id", opponentId)
+                    if (!circleId.isNullOrBlank() && isUuid(circleId)) put("p_circle_id", circleId) else put("p_circle_id", JsonNull)
+                    put("p_question_ids", JsonArray(questionIds.map { JsonPrimitive(it) }))
+                    put("p_challenger_score", challengerScore.coerceAtLeast(0))
+                    put("p_challenger_time_sec", challengerTimeSec.coerceAtLeast(1))
+                    put("p_total_questions", totalQuestions.coerceAtLeast(1))
+                }
+            ).jsonObject
+        }
+    }
+
+    suspend fun submitQuizDuelResponseRemote(
+        duelId: String,
+        score: Int,
+        timeSec: Int
+    ): Result<JsonObject> = withContext(Dispatchers.IO) {
+        runCatching {
+            check(hasAuthenticatedUser && isUuid(duelId))
+            postRpc(
+                "submit_quiz_duel_response_rpc",
+                buildJsonObject {
+                    put("p_duel_id", duelId)
+                    put("p_score", score.coerceAtLeast(0))
+                    put("p_time_sec", timeSec.coerceAtLeast(1))
+                }
+            ).jsonObject
         }
     }
 }

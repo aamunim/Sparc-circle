@@ -8,7 +8,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import org.sparc.studycircle.core.domain.SparcDomainEngine
 import org.sparc.studycircle.core.model.*
@@ -44,6 +46,8 @@ data class SparcAppState(
     val sessions: List<OnlineSessionItem>,
     val supervisionDeals: List<SupervisionDeal>,
     val walletHistory: List<WalletTransactionItem>,
+    val gamifiedRuns: List<GamifiedRunItem> = emptyList(),
+    val quizDuels: List<QuizDuelItem> = emptyList(),
     val lastAiFeedback: AiWritingFeedback? = null,
     val issuedCertificateCode: String = "",
     val statusBannerMessage: String? = null
@@ -187,6 +191,8 @@ class SparcRepository(
             walletHistory = snap.walletHistory,
             sessions = snap.sessions,
             supervisionDeals = snap.supervisionDeals,
+            gamifiedRuns = snap.gamifiedRuns,
+            quizDuels = snap.quizDuels,
             statusBannerMessage = bannerOverride
         )
     }
@@ -250,6 +256,14 @@ class SparcRepository(
                         "msg:${m.id}",
                         if (isEn) "💬 Message from ${m.senderName}" else "💬 ${m.senderName}-এর বার্তা",
                         m.body
+                    )
+                }
+                snap.quizDuels.filter { it.status == "pending" && it.opponentId == liveMeSnapshot.id }.forEach { d ->
+                    currentSnapshotAlerts += Triple(
+                        "duel:${d.id}",
+                        if (isEn) "⚔️ 1v1 Quiz Duel from ${d.challengerName}" else "⚔️ ${d.challengerName} আপনাকে ১v১ কুইজ ডুয়েল পাঠিয়েছেন!",
+                        if (isEn) "Target score: ${d.challengerScore}/${d.totalQuestions} in ${d.challengerTimeSec}s"
+                        else "টার্গেট স্কোর: ${d.challengerScore}/${d.totalQuestions} (${d.challengerTimeSec} সেকেন্ড)"
                     )
                 }
                 snap.walletHistory.filter { it.amountBdt > 0 && it.status.equals("Verified", ignoreCase = true) }.forEach { w ->
@@ -1714,7 +1728,8 @@ class SparcRepository(
         publishAnswerNow: Boolean,
         publishAtIso: String? = null,
         timeLimitMinutes: Int = chapter.quizTimeLimitMinutes,
-        shuffleOptions: Boolean = chapter.shuffleOptions
+        shuffleOptions: Boolean = chapter.shuffleOptions,
+        arcadeEnabled: Boolean = chapter.arcadeEnabled
     ) {
         val nextPublished = if (quizMode == QuizReleaseMode.DELAYED_PUBLISH) publishAnswerNow else true
         _state.update { s ->
@@ -1727,7 +1742,8 @@ class SparcRepository(
                                     quizMode = quizMode,
                                     answerKeyPublished = nextPublished,
                                     quizTimeLimitMinutes = timeLimitMinutes.coerceAtLeast(0),
-                                    shuffleOptions = shuffleOptions
+                                    shuffleOptions = shuffleOptions,
+                                    arcadeEnabled = arcadeEnabled
                                 )
                             }
                         }
@@ -1755,7 +1771,200 @@ class SparcRepository(
                 answerKeyPublished = nextPublished,
                 answerPublishAtIso = publishAtIso,
                 timeLimitMinutes = timeLimitMinutes,
-                shuffleOptions = shuffleOptions
+                shuffleOptions = shuffleOptions,
+                arcadeEnabled = arcadeEnabled
+            ).getOrThrow()
+            syncFromSupabaseNow(silent = true)
+        }
+    }
+
+    suspend fun loadArcadeDeck(chapter: ChapterItem): ArcadePracticeDeck {
+        if (!chapter.isAnswerReleased()) {
+            return ArcadePracticeDeck(
+                lockedForExam = true,
+                arcadeEnabled = chapter.arcadeEnabled,
+                flashNotes = chapter.flashNotes,
+                questions = emptyList()
+            )
+        }
+        val remote = supabaseClient.fetchArcadePracticeDeckRemote(chapter.id).getOrNull()
+        if (remote != null) return remote
+
+        val fallbackQs = chapter.questions.filter { it.isAutoScored && !it.lockedCorrectAnswer.isNullOrBlank() }.map { q ->
+            ArcadePracticeQuestion(
+                id = q.id,
+                questionNo = q.questionNo,
+                sectionCode = q.sectionCode,
+                category = q.categoryLabel.lowercase(),
+                maxMarks = q.maxMarks,
+                promptBn = q.promptBn,
+                promptEn = q.promptEn,
+                bookPageRef = q.bookPageRef,
+                options = q.options,
+                correctAnswer = q.lockedCorrectAnswer.orEmpty(),
+                explanationBn = q.explanationBn
+            )
+        }
+        return ArcadePracticeDeck(
+            lockedForExam = false,
+            arcadeEnabled = chapter.arcadeEnabled,
+            flashNotes = chapter.flashNotes,
+            questions = fallbackQs
+        )
+    }
+
+    fun completeGamifiedPracticeRun(
+        chapter: ChapterItem,
+        circleId: String?,
+        mode: GamificationMode,
+        correctCount: Int,
+        totalQuestions: Int,
+        maxCombo: Int,
+        heartsLeft: Int,
+        durationSec: Int
+    ) {
+        val localXp = (correctCount * 5 + (maxCombo - 1).coerceAtLeast(0) * 3 +
+            if (mode == GamificationMode.SURVIVAL && heartsLeft >= 3 && correctCount >= 3) 25 else 0)
+            .coerceIn(5, 80)
+
+        _state.update { s ->
+            val runItem = GamifiedRunItem(
+                id = UUID.randomUUID().toString(),
+                userId = s.currentUser.id,
+                userName = s.currentUser.name,
+                circleId = circleId.orEmpty(),
+                chapterId = chapter.id,
+                mode = mode.sqlValue,
+                correctCount = correctCount,
+                totalQuestions = totalQuestions,
+                maxCombo = maxCombo,
+                heartsLeft = heartsLeft,
+                durationSeconds = durationSec,
+                xpAwarded = localXp
+            )
+            s.copy(
+                currentUser = s.currentUser.copy(gamificationPoints = s.currentUser.gamificationPoints + localXp),
+                gamifiedRuns = listOf(runItem) + s.gamifiedRuns,
+                statusBannerMessage = if (s.appLanguage == "en") {
+                    "🎉 ${mode.labelEn} complete! +$localXp XP earned!"
+                } else {
+                    "🎉 ${mode.labelBn} সম্পন্ন! +$localXp XP অর্জিত হয়েছে!"
+                }
+            )
+        }
+
+        launchRemoteSync {
+            val res = supabaseClient.completeGamifiedPracticeRemote(
+                chapterId = chapter.id,
+                circleId = circleId,
+                mode = mode.sqlValue,
+                correctCount = correctCount,
+                totalQuestions = totalQuestions,
+                maxCombo = maxCombo,
+                heartsLeft = heartsLeft,
+                durationSeconds = durationSec
+            ).getOrThrow()
+            val badge = res["unlocked_badge"]?.jsonPrimitive?.contentOrNull
+            val xp = res["xp_awarded"]?.jsonPrimitive?.intOrNull ?: localXp
+            if (!badge.isNullOrBlank()) {
+                _state.update { st ->
+                    st.copy(
+                        statusBannerMessage = if (st.appLanguage == "en") {
+                            "🏅 New Badge Unlocked: $badge (+$xp XP)!"
+                        } else {
+                            "🏅 নতুন ব্যাজ আনলক হয়েছে: $badge (+$xp XP)!"
+                        }
+                    )
+                }
+            }
+            syncFromSupabaseNow(silent = true)
+        }
+    }
+
+    fun sendPeerQuizDuel(
+        chapter: ChapterItem,
+        opponent: UserProfile,
+        circleId: String?,
+        questionIds: List<String>,
+        score: Int,
+        timeSec: Int,
+        totalQuestions: Int
+    ) {
+        _state.update { s ->
+            val duel = QuizDuelItem(
+                id = UUID.randomUUID().toString(),
+                circleId = circleId.orEmpty(),
+                chapterId = chapter.id,
+                challengerId = s.currentUser.id,
+                challengerName = s.currentUser.name,
+                opponentId = opponent.id,
+                opponentName = opponent.name,
+                questionIds = questionIds,
+                challengerScore = score,
+                challengerTimeSec = timeSec,
+                totalQuestions = totalQuestions,
+                status = "pending"
+            )
+            s.copy(
+                currentUser = s.currentUser.copy(gamificationPoints = s.currentUser.gamificationPoints + 10),
+                quizDuels = listOf(duel) + s.quizDuels,
+                statusBannerMessage = if (s.appLanguage == "en") {
+                    "⚔️ 1v1 Quiz Duel sent to ${opponent.name} (+10 XP)!"
+                } else {
+                    "⚔️ ${opponent.name}-কে ১v১ কুইজ ডুয়েল চ্যালেঞ্জ পাঠানো হয়েছে (+১০ XP)!"
+                }
+            )
+        }
+        launchRemoteSync {
+            supabaseClient.createQuizDuelRemote(
+                chapterId = chapter.id,
+                opponentId = opponent.id,
+                circleId = circleId,
+                questionIds = questionIds,
+                challengerScore = score,
+                challengerTimeSec = timeSec,
+                totalQuestions = totalQuestions
+            ).getOrThrow()
+            syncFromSupabaseNow(silent = true)
+        }
+    }
+
+    fun respondPeerQuizDuel(
+        duel: QuizDuelItem,
+        score: Int,
+        timeSec: Int
+    ) {
+        val myUid = _state.value.currentUser.id
+        val wonLocal = score > duel.challengerScore || (score == duel.challengerScore && timeSec < duel.challengerTimeSec)
+        val xpLocal = if (wonLocal) 35 else 15
+
+        _state.update { s ->
+            val updatedDuels = s.quizDuels.map { d ->
+                if (d.id != duel.id) d else d.copy(
+                    opponentScore = score,
+                    opponentTimeSec = timeSec,
+                    status = "completed",
+                    winnerId = if (wonLocal) myUid else duel.challengerId
+                )
+            }
+            s.copy(
+                currentUser = s.currentUser.copy(gamificationPoints = s.currentUser.gamificationPoints + xpLocal),
+                quizDuels = updatedDuels,
+                statusBannerMessage = if (wonLocal) {
+                    if (s.appLanguage == "en") "👑 Duel Champion! You beat ${duel.challengerName} (+35 XP)!"
+                    else "👑 ডুয়েল চ্যাম্পিয়ন! আপনি ${duel.challengerName}-কে হারিয়ে জয়ী হয়েছেন (+৩৫ XP)!"
+                } else {
+                    if (s.appLanguage == "en") "⚔️ Duel completed (+15 XP)!"
+                    else "⚔️ ডুয়েল সম্পন্ন হয়েছে (+১৫ XP)!"
+                }
+            )
+        }
+
+        launchRemoteSync {
+            supabaseClient.submitQuizDuelResponseRemote(
+                duelId = duel.id,
+                score = score,
+                timeSec = timeSec
             ).getOrThrow()
             syncFromSupabaseNow(silent = true)
         }

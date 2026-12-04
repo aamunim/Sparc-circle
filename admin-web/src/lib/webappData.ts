@@ -122,6 +122,7 @@ export interface WebChapter {
   quizTimeLimitMinutes?: number;
   shuffleOptions?: boolean;
   isAnswerReleased?: boolean;
+  arcadeEnabled?: boolean;
 }
 
 export interface WebBook {
@@ -329,6 +330,41 @@ export interface AiCoachResponse {
   structureSuggestions: string[];
 }
 
+export interface WebGamifiedRun {
+  id: string;
+  userId: string;
+  userName: string;
+  circleId: string;
+  chapterId: string;
+  mode: string;
+  correctCount: number;
+  totalQuestions: number;
+  maxCombo: number;
+  heartsLeft: number;
+  durationSeconds: number;
+  xpAwarded: number;
+  createdAt: string;
+}
+
+export interface WebQuizDuel {
+  id: string;
+  circleId: string;
+  chapterId: string;
+  challengerId: string;
+  challengerName: string;
+  opponentId: string;
+  opponentName: string;
+  questionIds: string[];
+  challengerScore: number;
+  challengerTimeSec: number;
+  opponentScore: number | null;
+  opponentTimeSec: number | null;
+  totalQuestions: number;
+  status: "pending" | "completed";
+  winnerId: string | null;
+  createdAt: string;
+}
+
 export interface WebWorkspaceSnapshot {
   customization: WebCustomization;
   meProfile: WebProfile;
@@ -346,6 +382,8 @@ export interface WebWorkspaceSnapshot {
   messages: WebMessage[];
   walletTxs: WebWalletTx[];
   bookOrders: WebBookOrder[];
+  gamifiedRuns: WebGamifiedRun[];
+  quizDuels: WebQuizDuel[];
 }
 
 export const DEFAULT_CUSTOMIZATION: WebCustomization = {
@@ -557,6 +595,7 @@ function mapBooksAndChapters(
       quizTimeLimitMinutes: Math.max(0, Number(ch.quiz_time_limit_minutes ?? 0) || 0),
       shuffleOptions: Boolean(ch.shuffle_options),
       isAnswerReleased,
+      arcadeEnabled: ch.arcade_enabled !== false,
     });
   }
 
@@ -589,7 +628,12 @@ export function readCachedWebWorkspace(myUid: string): WebWorkspaceSnapshot | nu
   try {
     const raw = window.localStorage.getItem(`${WEB_CACHE_PREFIX}${myUid}`);
     if (!raw) return null;
-    return JSON.parse(raw) as WebWorkspaceSnapshot;
+    const parsed = JSON.parse(raw) as WebWorkspaceSnapshot;
+    return {
+      ...parsed,
+      gamifiedRuns: Array.isArray(parsed.gamifiedRuns) ? parsed.gamifiedRuns : [],
+      quizDuels: Array.isArray(parsed.quizDuels) ? parsed.quizDuels : [],
+    };
   } catch {
     return null;
   }
@@ -711,6 +755,8 @@ interface RawBootstrapTables {
   member_messages: Record<string, unknown>[];
   wallet_transactions: Record<string, unknown>[];
   physical_book_orders: Record<string, unknown>[];
+  gamified_practice_runs?: Record<string, unknown>[];
+  quiz_duels?: Record<string, unknown>[];
 }
 
 function buildSnapshotFromRawTables(raw: RawBootstrapTables, myUid: string): WebWorkspaceSnapshot {
@@ -1067,6 +1113,48 @@ function buildSnapshotFromRawTables(raw: RawBootstrapTables, myUid: string): Web
     };
   });
 
+  const gamifiedRuns: WebGamifiedRun[] = (raw.gamified_practice_runs ?? []).map((r) => {
+    const uid = String(r.user_id ?? "");
+    return {
+      id: String(r.id ?? ""),
+      userId: uid,
+      userName: nameById[uid] ?? "গবেষক",
+      circleId: String(r.circle_id ?? ""),
+      chapterId: String(r.chapter_id ?? ""),
+      mode: String(r.mode ?? "blitz"),
+      correctCount: Number(r.correct_count ?? 0),
+      totalQuestions: Number(r.total_questions ?? 0),
+      maxCombo: Number(r.max_combo ?? 1),
+      heartsLeft: Number(r.hearts_left ?? 3),
+      durationSeconds: Number(r.duration_seconds ?? 0),
+      xpAwarded: Number(r.xp_awarded ?? 0),
+      createdAt: String(r.created_at ?? ""),
+    };
+  });
+
+  const quizDuels: WebQuizDuel[] = (raw.quiz_duels ?? []).map((d) => {
+    const cid = String(d.challenger_id ?? "");
+    const oid = String(d.opponent_id ?? "");
+    return {
+      id: String(d.id ?? ""),
+      circleId: String(d.circle_id ?? ""),
+      chapterId: String(d.chapter_id ?? ""),
+      challengerId: cid,
+      challengerName: nameById[cid] ?? "সহপাঠী",
+      opponentId: oid,
+      opponentName: nameById[oid] ?? "সহপাঠী",
+      questionIds: asStringArray(d.question_ids),
+      challengerScore: Number(d.challenger_score ?? 0),
+      challengerTimeSec: Number(d.challenger_time_sec ?? 0),
+      opponentScore: d.opponent_score != null ? Number(d.opponent_score) : null,
+      opponentTimeSec: d.opponent_time_sec != null ? Number(d.opponent_time_sec) : null,
+      totalQuestions: Number(d.total_questions ?? 5),
+      status: d.status === "completed" ? "completed" : "pending",
+      winnerId: d.winner_id ? String(d.winner_id) : null,
+      createdAt: String(d.created_at ?? ""),
+    };
+  });
+
   return {
     customization,
     meProfile,
@@ -1084,6 +1172,8 @@ function buildSnapshotFromRawTables(raw: RawBootstrapTables, myUid: string): Web
     messages,
     walletTxs,
     bookOrders,
+    gamifiedRuns,
+    quizDuels,
   };
 }
 
@@ -1127,6 +1217,8 @@ export async function loadFullWebWorkspace(myUid: string): Promise<WebWorkspaceS
         member_messages: asRows("member_messages"),
         wallet_transactions: asRows("wallet_transactions"),
         physical_book_orders: asRows("physical_book_orders"),
+        gamified_practice_runs: asRows("gamified_practice_runs"),
+        quiz_duels: asRows("quiz_duels"),
       },
       myUid
     );

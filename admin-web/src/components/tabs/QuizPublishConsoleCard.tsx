@@ -20,6 +20,7 @@ interface ChapterQuizRow {
   answer_publish_at: string | null;
   quiz_time_limit_minutes: number;
   shuffle_options: boolean;
+  arcade_enabled: boolean;
 }
 
 export default function QuizPublishConsoleCard({
@@ -41,6 +42,7 @@ export default function QuizPublishConsoleCard({
   const [timerEnabled, setTimerEnabled] = useState<boolean>(false);
   const [timerMinutes, setTimerMinutes] = useState<number>(20);
   const [shuffle, setShuffle] = useState<boolean>(false);
+  const [arcadeEnabled, setArcadeEnabled] = useState<boolean>(true);
   const [submittedCount, setSubmittedCount] = useState<number>(0);
   const [memberCount, setMemberCount] = useState<number>(0);
   const [busy, setBusy] = useState<boolean>(false);
@@ -53,7 +55,7 @@ export default function QuizPublishConsoleCard({
         sb
           .from("chapters")
           .select(
-            "id,book_id,chapter_no,title,quiz_mode,answer_key_published,answer_publish_at,quiz_time_limit_minutes,shuffle_options"
+            "id,book_id,chapter_no,title,quiz_mode,answer_key_published,answer_publish_at,quiz_time_limit_minutes,shuffle_options,arcade_enabled"
           )
           .order("chapter_no", { ascending: true }),
       ]);
@@ -68,12 +70,13 @@ export default function QuizPublishConsoleCard({
         answer_publish_at: c.answer_publish_at ? String(c.answer_publish_at) : null,
         quiz_time_limit_minutes: Number(c.quiz_time_limit_minutes ?? 0),
         shuffle_options: Boolean(c.shuffle_options),
+        arcade_enabled: c.arcade_enabled !== false,
       }));
       setBooks(bookList);
       setChapters(chList);
       setSelectedBookId((prev) => prev || bookList[0]?.id || "");
     } catch {
-      // Quietly ignore if Migration 023 columns are still deploying
+      // Quietly ignore if Migration 024 columns are still deploying
     }
   }, []);
 
@@ -103,6 +106,7 @@ export default function QuizPublishConsoleCard({
     setTimerEnabled(activeCh.quiz_time_limit_minutes > 0);
     setTimerMinutes(activeCh.quiz_time_limit_minutes > 0 ? activeCh.quiz_time_limit_minutes : 20);
     setShuffle(activeCh.shuffle_options);
+    setArcadeEnabled(activeCh.arcade_enabled !== false);
     if (activeCh.answer_publish_at) {
       const dt = new Date(activeCh.answer_publish_at);
       if (!Number.isNaN(dt.getTime())) {
@@ -165,6 +169,7 @@ export default function QuizPublishConsoleCard({
         p_answer_publish_at: isoPublish,
         p_time_limit_minutes: timerEnabled ? Math.max(1, timerMinutes) : 0,
         p_shuffle_options: shuffle,
+        p_arcade_enabled: arcadeEnabled,
       });
       if (error) throw error;
 
@@ -292,8 +297,8 @@ export default function QuizPublishConsoleCard({
             })}
           </div>
 
-          {/* Delayed Schedule + Timer + Shuffle Controls */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 text-xs items-center">
+          {/* Delayed Schedule + Timer + Shuffle + Arcade Controls */}
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 text-xs items-center">
             <div className="space-y-1">
               <label className="font-bold text-slate-700 block">
                 ⏳ প্রকাশের নির্ধারিত সময় (ঐচ্ছিক):
@@ -335,7 +340,16 @@ export default function QuizPublishConsoleCard({
                 checked={shuffle}
                 onChange={(e) => setShuffle(e.target.checked)}
               />
-              <Shuffle className="w-3.5 h-3.5 text-[#0F5132]" /> MCQ অপশন শাফলিং চালু
+              <Shuffle className="w-3.5 h-3.5 text-[#0F5132]" /> MCQ অপশন শাফলিং
+            </label>
+
+            <label className="inline-flex items-center gap-2 font-bold text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={arcadeEnabled}
+                onChange={(e) => setArcadeEnabled(e.target.checked)}
+              />
+              🎮 গেমিফাইড আর্কেড সক্রিয়
             </label>
           </div>
 

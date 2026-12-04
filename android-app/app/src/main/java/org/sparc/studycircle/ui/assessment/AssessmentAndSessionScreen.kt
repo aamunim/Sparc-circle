@@ -269,6 +269,8 @@ fun AssessmentAndSessionScreen(
 
         when (subTab) {
             0 -> QuizAndCalibrationView(
+                state = state,
+                circle = circle,
                 allBooks = state.books,
                 book = book,
                 onSelectBook = { chosen ->
@@ -360,6 +362,8 @@ private fun formatCountdownRemaining(diffMs: Long, isEn: Boolean): String {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun QuizAndCalibrationView(
+    state: SparcAppState,
+    circle: StudyCircleGroup,
     allBooks: List<BookItem>,
     book: BookItem,
     onSelectBook: (BookItem) -> Unit,
@@ -1666,6 +1670,19 @@ private fun QuizAndCalibrationView(
                 }
             }
         }
+
+        if (uiStage == "launchpad" || uiStage == "result") {
+            item(key = "gamified-arcade-${chapter.id}") {
+                GamifiedPracticeArenaSection(
+                    state = state,
+                    circle = circle,
+                    chapter = chapter,
+                    progress = progress,
+                    isAnswerReleased = isAnswerReleased,
+                    repository = repository
+                )
+            }
+        }
     }
 }
 
@@ -2442,6 +2459,7 @@ private fun MentorGradingAndPeerBuddyView(
     var draftQuizMode by remember(chapter.id, chapter.quizMode) { mutableStateOf(chapter.quizMode) }
     var draftTimerMin by remember(chapter.id, chapter.quizTimeLimitMinutes) { mutableIntStateOf(chapter.quizTimeLimitMinutes) }
     var draftShuffle by remember(chapter.id, chapter.shuffleOptions) { mutableStateOf(chapter.shuffleOptions) }
+    var draftArcade by remember(chapter.id, chapter.arcadeEnabled) { mutableStateOf(chapter.arcadeEnabled) }
     val submittedCount = remember(state.circleMemberProgress, chapter.chapterNo) {
         state.circleMemberProgress.count {
             it.chapterNo == chapter.chapterNo && it.stage.step >= ProgressStage.EXERCISES_SUBMITTED.step
@@ -2527,7 +2545,7 @@ private fun MentorGradingAndPeerBuddyView(
                     }
                 }
 
-                // Timer Presets + Shuffle Options Row
+                // Timer Presets + Shuffle + Arcade Options Row
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -2554,7 +2572,12 @@ private fun MentorGradingAndPeerBuddyView(
                     FilterChip(
                         selected = draftShuffle,
                         onClick = { draftShuffle = !draftShuffle },
-                        label = { Text(tr("🔀 শাফল", "🔀 Shuffle"), fontSize = 11.sp) }
+                        label = { Text(tr("🔀 শাফল", "🔀 Shuffle"), fontSize = 10.5.sp) }
+                    )
+                    FilterChip(
+                        selected = draftArcade,
+                        onClick = { draftArcade = !draftArcade },
+                        label = { Text(tr("🎮 আর্কেড", "🎮 Arcade"), fontSize = 10.5.sp) }
                     )
                 }
 
@@ -2568,7 +2591,8 @@ private fun MentorGradingAndPeerBuddyView(
                                     quizMode = QuizReleaseMode.DELAYED_PUBLISH,
                                     publishAnswerNow = false,
                                     timeLimitMinutes = draftTimerMin,
-                                    shuffleOptions = draftShuffle
+                                    shuffleOptions = draftShuffle,
+                                    arcadeEnabled = draftArcade
                                 )
                             },
                             shape = RoundedCornerShape(12.dp),
@@ -2583,7 +2607,8 @@ private fun MentorGradingAndPeerBuddyView(
                                     quizMode = QuizReleaseMode.DELAYED_PUBLISH,
                                     publishAnswerNow = true,
                                     timeLimitMinutes = draftTimerMin,
-                                    shuffleOptions = draftShuffle
+                                    shuffleOptions = draftShuffle,
+                                    arcadeEnabled = draftArcade
                                 )
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF059669)),
@@ -2607,7 +2632,8 @@ private fun MentorGradingAndPeerBuddyView(
                                 quizMode = draftQuizMode,
                                 publishAnswerNow = true,
                                 timeLimitMinutes = draftTimerMin,
-                                shuffleOptions = draftShuffle
+                                shuffleOptions = draftShuffle,
+                                arcadeEnabled = draftArcade
                             )
                         }
                     )

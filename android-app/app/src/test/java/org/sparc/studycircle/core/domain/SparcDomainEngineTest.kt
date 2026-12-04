@@ -863,6 +863,35 @@ class SparcDomainEngineTest {
         assertTrue(delayedLocked.isAnswerReleased(nowMs = 50_000L))
         assertTrue(delayedLocked.copy(answerKeyPublished = true, answerPublishAtEpochMs = null).isAnswerReleased(nowMs = 1_000L))
     }
+
+    @Test
+    fun `gamification modes expose canonical sql values and chapter arcade toggle defaults to true`() {
+        assertEquals(
+            listOf("blitz", "survival", "duel", "boss_review", "puzzle", "flashcard"),
+            GamificationMode.entries.map { it.sqlValue }
+        )
+        val ch = ChapterItem(
+            id = "ch-gamified",
+            bookId = "b-1",
+            chapterNo = 1,
+            title = "Chapter 1",
+            type = ChapterType.STANDARD,
+            totalPages = 20,
+            defaultReadingMinutes = 60,
+            audioSummaryTitle = "Audio",
+            audioDurationMinutes = 5,
+            flashNotes = listOf("Core note"),
+            sections = emptyList(),
+            learningOutcomes = emptyList(),
+            questions = emptyList(),
+            writingTaskPrompt = ""
+        )
+        assertTrue(ch.arcadeEnabled)
+        val lockedDeck = ArcadePracticeDeck(lockedForExam = true, arcadeEnabled = true, flashNotes = ch.flashNotes)
+        assertTrue(lockedDeck.lockedForExam)
+        assertEquals(0, lockedDeck.questions.size)
+        assertEquals(1, lockedDeck.flashNotes.size)
+    }
 }
 
 
