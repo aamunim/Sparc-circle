@@ -45,7 +45,9 @@ data class LiveWorkspaceSnapshot(
     val supervisionDeals: List<SupervisionDeal> = emptyList(),
     val appCustomization: AppCustomizationConfig? = null,
     val gamifiedRuns: List<GamifiedRunItem> = emptyList(),
-    val quizDuels: List<QuizDuelItem> = emptyList()
+    val quizDuels: List<QuizDuelItem> = emptyList(),
+    val publicMemberChapterStages: Map<String, Map<Int, Map<String, ProgressStage>>> = emptyMap(),
+    val circleDiscussions: List<CircleDiscussionItem> = emptyList()
 )
 
 class SupabaseRestClient(
@@ -647,20 +649,35 @@ class SupabaseRestClient(
             val activeCircleId = mySelectedCircle?.id
 
             // 4. Public Group Progress Stages + Detailed Progress (RLS returns own for Researcher, circle-wide for Mentor/Admin)
-            val publicProgArr = if (activeCircleId != null) {
-                bootObj?.get("group_chapter_progress_public")?.let { el ->
-                    if (el is JsonArray) {
-                        JsonArray(el.filter { it.jsonObject["circle_id"]?.jsonPrimitive?.contentOrNull == activeCircleId })
-                    } else null
-                } ?: getJsonArray("group_chapter_progress_public?circle_id=eq.${enc(activeCircleId)}")
-            } else JsonArray(emptyList())
+            val allPublicProgArr = bootArray("group_chapter_progress_public") {
+                if (activeCircleId != null) {
+                    runCatching { getJsonArray("group_chapter_progress_public?circle_id=eq.${enc(activeCircleId)}") }
+                        .getOrElse { JsonArray(emptyList()) }
+                } else JsonArray(emptyList())
+            }
 
-            val stageMap = publicProgArr.mapNotNull { el ->
+            val publicMemberChapterStages = mutableMapOf<String, MutableMap<Int, MutableMap<String, ProgressStage>>>()
+            val currentGroupChapterByCircle = liveCircles.associate { it.id to it.currentGroupChapter.coerceAtLeast(1) }
+            val activeCircleStageMap = mutableMapOf<String, ProgressStage>()
+
+            allPublicProgArr.forEach { el ->
                 val o = el.jsonObject
-                val uid = o["user_id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                val cid = o["circle_id"]?.jsonPrimitive?.contentOrNull ?: return@forEach
+                val uid = o["user_id"]?.jsonPrimitive?.contentOrNull ?: return@forEach
+                val chNo = (o["chapter_no"]?.jsonPrimitive?.intOrNull ?: 1).coerceAtLeast(1)
                 val st = parseProgressStage(o["status"]?.jsonPrimitive?.contentOrNull)
-                uid to st
-            }.toMap()
+                publicMemberChapterStages
+                    .getOrPut(cid) { mutableMapOf() }
+                    .getOrPut(chNo) { mutableMapOf() }[uid] = st
+
+                if (cid == activeCircleId) {
+                    val targetCh = currentGroupChapterByCircle[cid] ?: 1
+                    if (chNo == targetCh || !activeCircleStageMap.containsKey(uid)) {
+                        activeCircleStageMap[uid] = st
+                    }
+                }
+            }
+            val stageMap = activeCircleStageMap.toMap()
 
             val visibleProgArr = bootArray("chapter_progress") { getJsonArray("chapter_progress?select=*") }
             val visibleWritingArr = bootArray("writing_submissions") { getJsonArray("writing_submissions?select=*") }
@@ -934,6 +951,7 @@ class SupabaseRestClient(
                     hoursUntilSession = 36,
                     slideUploaded = !slideUrl.isNullOrBlank(),
                     slideFileName = slideUrl?.substringAfterLast('/'),
+                    slideUrl = slideUrl ?: "",
                     videoProvider = VideoProvider.JITSI_IN_APP,
                     jitsiRoomName = o["jitsi_room_name"]?.jsonPrimitive?.contentOrNull ?: "SPARC_Live_Session",
                     externalMeetingUrl = o["external_meeting_url"]?.jsonPrimitive?.contentOrNull ?: "https://meet.google.com"
@@ -1022,6 +1040,33 @@ class SupabaseRestClient(
                 )
             }
 
+            val discussionsArr = bootArray("circle_discussions") {
+                runCatching { getJsonArray("circle_discussions?select=*&order=is_pinned.desc,created_at.desc&limit=120") }
+                    .getOrElse { JsonArray(emptyList()) }
+            }
+            val liveDiscussions = discussionsArr.mapNotNull { el ->
+                val o = el.jsonObject
+                val id = o["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                val cid = o["circle_id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                val uid = o["author_id"]?.jsonPrimitive?.contentOrNull ?: ""
+                val authorProf = profilesById[uid]
+                CircleDiscussionItem(
+                    id = id,
+                    circleId = cid,
+                    chapterNo = (o["chapter_no"]?.jsonPrimitive?.intOrNull ?: 1).coerceAtLeast(1),
+                    parentId = o["parent_id"]?.let { v -> if (v is JsonNull) null else v.jsonPrimitive.contentOrNull },
+                    authorId = uid,
+                    authorName = authorProf?.name ?: "গবেষক",
+                    authorRole = authorProf?.role?.name?.lowercase() ?: "member",
+                    category = o["category"]?.jsonPrimitive?.contentOrNull ?: "general",
+                    pageRef = o["page_ref"]?.let { v -> if (v is JsonNull) null else v.jsonPrimitive.intOrNull },
+                    body = o["body"]?.jsonPrimitive?.contentOrNull ?: "",
+                    upvotedBy = o["upvoted_by"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull } ?: emptyList(),
+                    isPinned = o["is_pinned"]?.jsonPrimitive?.booleanOrNull ?: false,
+                    createdAt = o["created_at"]?.jsonPrimitive?.contentOrNull ?: ""
+                )
+            }
+
             LiveWorkspaceSnapshot(
                 me = meProfile,
                 peers = peerProfiles,
@@ -1045,7 +1090,11 @@ class SupabaseRestClient(
                 supervisionDeals = liveDeals,
                 appCustomization = liveAppCustom,
                 gamifiedRuns = liveGamifiedRuns,
-                quizDuels = liveQuizDuels
+                quizDuels = liveQuizDuels,
+                publicMemberChapterStages = publicMemberChapterStages.mapValues { (_, byCh) ->
+                    byCh.mapValues { (_, byUid) -> byUid.toMap() }
+                },
+                circleDiscussions = liveDiscussions
             )
         }
     }
@@ -2308,6 +2357,127 @@ class SupabaseRestClient(
                     put("p_time_sec", timeSec.coerceAtLeast(1))
                 }
             ).jsonObject
+        }
+    }
+
+    suspend fun evaluateCircleChapterProgressionRemote(
+        circleId: String,
+        forceUnlock: Boolean = false
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            check(hasAuthenticatedUser && isUuid(circleId))
+            val obj = postRpc(
+                "evaluate_circle_chapter_progression_rpc",
+                buildJsonObject {
+                    put("p_circle_id", circleId)
+                    put("p_force_unlock", forceUnlock)
+                }
+            ).jsonObject
+            obj["current_group_chapter"]?.jsonPrimitive?.intOrNull ?: 1
+        }
+    }
+
+    suspend fun manageCircleRolesRemote(
+        circleId: String,
+        action: String,
+        targetUserId: String,
+        chapterNo: Int? = null,
+        secondaryUserId: String? = null,
+        platformRole: String? = null
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            check(hasAuthenticatedUser && isUuid(circleId) && isUuid(targetUserId))
+            postRpc(
+                "manage_circle_roles_rpc",
+                buildJsonObject {
+                    put("p_circle_id", circleId)
+                    put("p_action", action)
+                    put("p_target_user_id", targetUserId)
+                    if (chapterNo != null) put("p_chapter_no", chapterNo) else put("p_chapter_no", JsonNull)
+                    if (!secondaryUserId.isNullOrBlank() && isUuid(secondaryUserId)) {
+                        put("p_secondary_user_id", secondaryUserId)
+                    } else {
+                        put("p_secondary_user_id", JsonNull)
+                    }
+                    if (!platformRole.isNullOrBlank()) {
+                        put("p_platform_role", platformRole)
+                    } else {
+                        put("p_platform_role", JsonNull)
+                    }
+                }
+            )
+            Unit
+        }
+    }
+
+    suspend fun upsertLiveSessionSlideRemote(
+        circleId: String,
+        chapterNo: Int,
+        slideUrl: String?,
+        presenterUserId: String?,
+        title: String?
+    ): Result<JsonObject> = withContext(Dispatchers.IO) {
+        runCatching {
+            check(hasAuthenticatedUser && isUuid(circleId))
+            postRpc(
+                "upsert_live_session_slide_rpc",
+                buildJsonObject {
+                    put("p_circle_id", circleId)
+                    put("p_chapter_no", chapterNo.coerceAtLeast(1))
+                    if (!slideUrl.isNullOrBlank()) put("p_slide_url", slideUrl.trim()) else put("p_slide_url", JsonNull)
+                    if (!presenterUserId.isNullOrBlank() && isUuid(presenterUserId)) {
+                        put("p_presenter_user_id", presenterUserId)
+                    } else {
+                        put("p_presenter_user_id", JsonNull)
+                    }
+                    if (!title.isNullOrBlank()) put("p_title", title.trim()) else put("p_title", JsonNull)
+                }
+            ).jsonObject
+        }
+    }
+
+    suspend fun postCircleDiscussionRemote(
+        circleId: String,
+        chapterNo: Int,
+        body: String,
+        category: String = "general",
+        pageRef: Int? = null,
+        parentId: String? = null
+    ): Result<JsonObject> = withContext(Dispatchers.IO) {
+        runCatching {
+            check(hasAuthenticatedUser && isUuid(circleId))
+            postRpc(
+                "post_circle_discussion_rpc",
+                buildJsonObject {
+                    put("p_circle_id", circleId)
+                    put("p_chapter_no", chapterNo.coerceAtLeast(1))
+                    put("p_body", body.trim())
+                    put("p_category", category)
+                    if (pageRef != null && pageRef > 0) put("p_page_ref", pageRef) else put("p_page_ref", JsonNull)
+                    if (!parentId.isNullOrBlank() && isUuid(parentId)) {
+                        put("p_parent_id", parentId)
+                    } else {
+                        put("p_parent_id", JsonNull)
+                    }
+                }
+            ).jsonObject
+        }
+    }
+
+    suspend fun toggleDiscussionPinOrUpvoteRemote(
+        postId: String,
+        action: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            check(hasAuthenticatedUser && isUuid(postId))
+            postRpc(
+                "toggle_discussion_pin_or_upvote_rpc",
+                buildJsonObject {
+                    put("p_post_id", postId)
+                    put("p_action", action)
+                }
+            )
+            Unit
         }
     }
 }

@@ -196,11 +196,14 @@ export default function SparcStudentWebApp({
           books: guest.books,
           circles: [],
           publicMemberStages: {},
+          publicMemberChapterStages: {},
+          peerBuddyByKey: {},
           myProgress: [],
           highlights: [],
           polls: [],
           debateThreads: [],
           debateComments: [],
+          circleDiscussions: [],
           pokes: [],
           sessions: [],
           messages: [],
@@ -463,10 +466,14 @@ export default function SparcStudentWebApp({
                   lang={lang}
                   isGuest={isGuest}
                   myUid={isGuest ? null : snapshot.meProfile.id}
+                  myRole={snapshot.meProfile.role || snapshot.meProfile.baseRole}
                   walletBalance={snapshot.meProfile.walletBalance}
                   customization={snapshot.customization}
                   books={snapshot.books}
                   circles={snapshot.circles}
+                  activeCircleId={activeCircleId}
+                  myProgress={snapshot.myProgress}
+                  publicMemberChapterStages={snapshot.publicMemberChapterStages}
                   highlights={snapshot.highlights}
                   paper={paper}
                   onChangePaper={handlePaperChange}
@@ -486,16 +493,21 @@ export default function SparcStudentWebApp({
               {!isGuest && activeModule === "circle" && (
                 <WebCircleHub
                   myUid={snapshot.meProfile.id}
+                  myRole={snapshot.meProfile.role || snapshot.meProfile.baseRole}
                   profiles={snapshot.profiles}
                   books={snapshot.books}
                   circles={snapshot.circles}
                   activeCircleId={activeCircleId}
                   onSelectCircleId={setActiveCircleId}
                   publicMemberStages={snapshot.publicMemberStages}
+                  publicMemberChapterStages={snapshot.publicMemberChapterStages}
+                  peerBuddyByKey={snapshot.peerBuddyByKey}
                   myProgress={snapshot.myProgress}
+                  sessions={snapshot.sessions}
                   polls={snapshot.polls}
                   debateThreads={snapshot.debateThreads}
                   debateComments={snapshot.debateComments}
+                  circleDiscussions={snapshot.circleDiscussions}
                   pokes={snapshot.pokes}
                   notify={notify}
                   onRefresh={loadData}
@@ -505,6 +517,7 @@ export default function SparcStudentWebApp({
               {!isGuest && activeModule === "practice" && (
                 <WebPracticeAndLive
                   myUid={snapshot.meProfile.id}
+                  myRole={snapshot.meProfile.role || snapshot.meProfile.baseRole}
                   myName={snapshot.meProfile.name}
                   myPoints={snapshot.meProfile.points}
                   myBadges={snapshot.meProfile.earnedBadges}
@@ -519,7 +532,9 @@ export default function SparcStudentWebApp({
                   selectedChapterNo={selectedChapterNo}
                   onSelectChapterNo={setSelectedChapterNo}
                   myProgress={snapshot.myProgress}
+                  publicMemberChapterStages={snapshot.publicMemberChapterStages}
                   sessions={snapshot.sessions}
+                  circleDiscussions={snapshot.circleDiscussions}
                   notify={notify}
                   onRefresh={loadData}
                 />

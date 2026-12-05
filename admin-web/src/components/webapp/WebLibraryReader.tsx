@@ -26,14 +26,17 @@ import {
   formatTimestampMs,
   splitTextIntoParagraphs,
 } from "@/lib/wordSync";
-import type {
-  AppLang,
-  ReaderPaper,
-  WebBook,
-  WebChapter,
-  WebCircle,
-  WebCustomization,
-  WebHighlight,
+import {
+  computeCircleChapterGate,
+  type AppLang,
+  type ProgressStage,
+  type ReaderPaper,
+  type WebBook,
+  type WebChapter,
+  type WebCircle,
+  type WebCustomization,
+  type WebHighlight,
+  type WebProgress,
 } from "@/lib/webappData";
 import { Btn, Card, Pill, inputCls } from "@/components/ui";
 
@@ -41,10 +44,14 @@ interface Props {
   lang: AppLang;
   isGuest: boolean;
   myUid: string | null;
+  myRole?: string;
   walletBalance: number;
   customization: WebCustomization;
   books: WebBook[];
   circles: WebCircle[];
+  activeCircleId?: string;
+  myProgress?: WebProgress[];
+  publicMemberChapterStages?: Record<string, Record<number, Record<string, ProgressStage>>>;
   highlights: WebHighlight[];
   paper: ReaderPaper;
   onChangePaper: (p: ReaderPaper) => void;
@@ -71,10 +78,14 @@ export default function WebLibraryReader({
   lang,
   isGuest,
   myUid,
+  myRole = "member",
   walletBalance,
   customization,
   books,
   circles,
+  activeCircleId = "",
+  myProgress = [],
+  publicMemberChapterStages = {},
   highlights,
   paper,
   onChangePaper,
@@ -114,14 +125,47 @@ export default function WebLibraryReader({
     () => books.find((b) => b.id === selectedBookId) ?? books[0] ?? null,
     [books, selectedBookId]
   );
+
+  const activeCircleForBook = useMemo(() => {
+    if (!activeBook) return null;
+    const bySelected = circles.find((c) => c.id === activeCircleId && c.bookId === activeBook.id);
+    if (bySelected) return bySelected;
+    if (myUid) {
+      const joined = circles.find(
+        (c) => c.bookId === activeBook.id && c.memberIds.includes(myUid)
+      );
+      if (joined) return joined;
+    }
+    return circles.find((c) => c.bookId === activeBook.id) ?? null;
+  }, [circles, activeCircleId, activeBook, myUid]);
+
+  const cohortGate = useMemo(
+    () =>
+      computeCircleChapterGate(
+        activeCircleForBook,
+        activeBook,
+        publicMemberChapterStages,
+        myProgress,
+        myRole,
+        myUid
+      ),
+    [activeCircleForBook, activeBook, publicMemberChapterStages, myProgress, myRole, myUid]
+  );
+
   const activeChapter: WebChapter | null = useMemo(() => {
     if (!activeBook) return null;
+    const maxCh = isGuest
+      ? 1
+      : cohortGate.isManagerBypass
+      ? Number.MAX_SAFE_INTEGER
+      : cohortGate.maxUnlockedChapterNo;
+    const safeNo = Math.min(selectedChapterNo, maxCh);
     return (
-      activeBook.chapters.find((c) => c.chapterNo === selectedChapterNo) ??
+      activeBook.chapters.find((c) => c.chapterNo === safeNo) ??
       activeBook.chapters[0] ??
       null
     );
-  }, [activeBook, selectedChapterNo]);
+  }, [activeBook, selectedChapterNo, isGuest, cohortGate]);
 
   const draftKey = `sparc.web.draft.${activeBook?.id ?? "default"}.ch${activeChapter?.chapterNo ?? 1}`;
   const [deskDraft, setDeskDraft] = useState("");
@@ -702,23 +746,40 @@ export default function WebLibraryReader({
         <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
           <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
             {activeBook.chapters.map((ch) => {
-              const locked = isGuest && ch.chapterNo > 1;
+              const lockedGuest = isGuest && ch.chapterNo > 1;
+              const lockedCohort =
+                !isGuest &&
+                !cohortGate.isManagerBypass &&
+                ch.chapterNo > cohortGate.maxUnlockedChapterNo;
+              const locked = lockedGuest || lockedCohort;
               const selected = activeChapter?.chapterNo === ch.chapterNo;
               return (
                 <button
                   key={ch.id}
                   onClick={() => {
-                    if (locked) {
+                    if (lockedGuest) {
                       onRequireSignIn();
+                      return;
+                    }
+                    if (lockedCohort) {
+                      notify(
+                        `🔒 অধ্যায় ${cohortGate.currentGroupChapter}-এ সার্কেলের ${cohortGate.completedMembers}/${cohortGate.totalMembers} জন (${cohortGate.percent}%) রিডিং প্র্যাকটিস শেষ করেছেন। ন্যূনতম ৮০% সম্পন্ন হলে অধ্যায় ${ch.chapterNo} আনলক হবে!`,
+                        "err"
+                      );
                       return;
                     }
                     onSelectChapterNo(ch.chapterNo);
                   }}
+                  title={
+                    lockedCohort
+                      ? `৮০% কোহর্ট রিডিং প্র্যাকটিস গেট (${cohortGate.percent}%/80%)`
+                      : undefined
+                  }
                   className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-semibold whitespace-nowrap transition cursor-pointer ${
                     selected
                       ? "bg-[#0F5132] text-white shadow-sm"
                       : locked
-                      ? "bg-slate-100 text-slate-400"
+                      ? "bg-slate-100 text-slate-400 border border-slate-200"
                       : "bg-slate-100 hover:bg-emerald-50 text-slate-700"
                   }`}
                 >
@@ -727,6 +788,19 @@ export default function WebLibraryReader({
                 </button>
               );
             })}
+
+            {!isGuest && activeCircleForBook && (
+              <span
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold border whitespace-nowrap ${
+                  cohortGate.gateMet
+                    ? "bg-emerald-50 text-emerald-800 border-emerald-200"
+                    : "bg-amber-50 text-amber-800 border-amber-200"
+                }`}
+                title="সার্কেলের বর্তমান অধ্যায়ের রিডিং প্র্যাকটিস সম্পন্ন হার"
+              >
+                {cohortGate.gateMet ? "🔓" : "🔒"} কোহর্ট {cohortGate.percent}%/৮০%
+              </span>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2 text-xs">

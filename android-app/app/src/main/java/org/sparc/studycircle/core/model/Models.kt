@@ -626,9 +626,41 @@ data class OnlineSessionItem(
     val hoursUntilSession: Int,
     val slideUploaded: Boolean = false,
     val slideFileName: String? = null,
+    val slideUrl: String = "",
     val videoProvider: VideoProvider = VideoProvider.JITSI_IN_APP,
     val jitsiRoomName: String,
     val externalMeetingUrl: String
+)
+
+@Serializable
+data class CircleDiscussionItem(
+    val id: String,
+    val circleId: String,
+    val chapterNo: Int = 1,
+    val parentId: String? = null,
+    val authorId: String,
+    val authorName: String,
+    val authorRole: String = "member",
+    val category: String = "general", // general, question, takeaway, announcement
+    val pageRef: Int? = null,
+    val body: String,
+    val upvotedBy: List<String> = emptyList(),
+    val isPinned: Boolean = false,
+    val createdAt: String = ""
+)
+
+data class CohortGateStatus(
+    val circleId: String? = null,
+    val currentGroupChapter: Int = 1,
+    val maxUnlockedChapterNo: Int = 1,
+    val totalMembers: Int = 0,
+    val completedMembers: Int = 0,
+    val percent: Int = 0,
+    val thresholdPercent: Int = 80,
+    val gateMet: Boolean = false,
+    val isManagerBypass: Boolean = false,
+    val completedUserIds: List<String> = emptyList(),
+    val pendingUserIds: List<String> = emptyList()
 )
 
 @Serializable

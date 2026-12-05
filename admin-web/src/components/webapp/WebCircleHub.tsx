@@ -15,30 +15,39 @@ import {
 import { friendlyError, server, shortDate } from "@/lib/server";
 import {
   PROGRESS_STAGES,
+  computeCircleChapterGate,
   type ProgressStage,
   type WebBook,
   type WebCircle,
   type WebDebateComment,
   type WebDebateThread,
+  type WebDiscussionPost,
   type WebPoke,
   type WebPoll,
   type WebProfile,
   type WebProgress,
+  type WebSession,
 } from "@/lib/webappData";
 import { Btn, Card, Empty, Pill, inputCls } from "@/components/ui";
+import CircleDiscussionPanel from "./CircleDiscussionPanel";
 
 interface Props {
   myUid: string;
+  myRole: string;
   profiles: WebProfile[];
   books: WebBook[];
   circles: WebCircle[];
   activeCircleId: string;
   onSelectCircleId: (id: string) => void;
   publicMemberStages: Record<string, Record<string, ProgressStage>>;
+  publicMemberChapterStages: Record<string, Record<number, Record<string, ProgressStage>>>;
+  peerBuddyByKey: Record<string, string>;
   myProgress: WebProgress[];
+  sessions: WebSession[];
   polls: WebPoll[];
   debateThreads: WebDebateThread[];
   debateComments: WebDebateComment[];
+  circleDiscussions: WebDiscussionPost[];
   pokes: WebPoke[];
   notify: (msg: string, tone?: "ok" | "err") => void;
   onRefresh: () => void;
@@ -52,16 +61,21 @@ const POKE_PRESETS = [
 
 export default function WebCircleHub({
   myUid,
+  myRole,
   profiles,
   books,
   circles,
   activeCircleId,
   onSelectCircleId,
   publicMemberStages,
+  publicMemberChapterStages,
+  peerBuddyByKey,
   myProgress,
+  sessions,
   polls,
   debateThreads,
   debateComments,
+  circleDiscussions,
   pokes,
   notify,
   onRefresh,
@@ -125,6 +139,60 @@ export default function WebCircleHub({
 
   const currentStage: ProgressStage = myCurrentProg?.status ?? "Not Started";
   const currentStep = PROGRESS_STAGES.find((s) => s.key === currentStage)?.step ?? 1;
+
+  const activeBook = useMemo(
+    () => books.find((b) => b.id === activeCircle?.bookId) ?? books[0] ?? null,
+    [books, activeCircle]
+  );
+
+  const cohortGate = useMemo(
+    () =>
+      computeCircleChapterGate(
+        activeCircle,
+        activeBook,
+        publicMemberChapterStages,
+        myProgress,
+        myRole,
+        myUid
+      ),
+    [activeCircle, activeBook, publicMemberChapterStages, myProgress, myRole, myUid]
+  );
+
+  const activeSession = useMemo(() => {
+    if (!activeCircle) return null;
+    return (
+      sessions.find(
+        (s) =>
+          s.circleId === activeCircle.id &&
+          (s.chapterNo ?? 1) === activeCircle.currentGroupChapter
+      ) ?? null
+    );
+  }, [sessions, activeCircle]);
+
+  const canManageRoles = useMemo(() => {
+    const r = myRole.toLowerCase();
+    return (
+      r === "admin" ||
+      r === "supervisor" ||
+      r === "mentor" ||
+      Boolean(
+        activeCircle &&
+          (activeCircle.supervisorId === myUid ||
+            activeCircle.circleLeadId === myUid ||
+            activeCircle.createdBy === myUid)
+      )
+    );
+  }, [myRole, activeCircle, myUid]);
+
+  const isAdminOrMentor = useMemo(() => {
+    const r = myRole.toLowerCase();
+    return (
+      r === "admin" ||
+      r === "supervisor" ||
+      r === "mentor" ||
+      Boolean(activeCircle && activeCircle.supervisorId === myUid)
+    );
+  }, [myRole, activeCircle, myUid]);
 
   const circlePolls = useMemo(
     () => (activeCircle ? polls.filter((p) => !p.circleId || p.circleId === activeCircle.id) : []),
@@ -220,6 +288,49 @@ export default function WebCircleHub({
       });
       if (error) throw error;
       notify("⭐ সার্কেল লিড ভোট সংরক্ষিত হয়েছে!", "ok");
+      onRefresh();
+    } catch (er) {
+      notify(friendlyError(er), "err");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const manageCircleRole = async (
+    action: "assign_mentor" | "assign_circle_lead" | "assign_presenter" | "assign_peer_buddy",
+    targetUserId: string,
+    secondaryUserId?: string
+  ) => {
+    if (!activeCircle) return;
+    setBusyAction(`role-${action}-${targetUserId}`);
+    try {
+      const { error } = await server().rpc("manage_circle_roles_rpc", {
+        p_circle_id: activeCircle.id,
+        p_action: action,
+        p_target_user_id: targetUserId,
+        p_chapter_no: activeCircle.currentGroupChapter,
+        p_secondary_user_id: secondaryUserId ?? null,
+      });
+      if (error) throw error;
+      notify("🎭 সদস্যের সার্কেল রোল আপডেট হয়েছে!", "ok");
+      onRefresh();
+    } catch (er) {
+      notify(friendlyError(er), "err");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const unlockCohortChapter = async () => {
+    if (!activeCircle) return;
+    setBusyAction("force-unlock");
+    try {
+      const { error } = await server().rpc("evaluate_circle_chapter_progression_rpc", {
+        p_circle_id: activeCircle.id,
+        p_force_unlock: true,
+      });
+      if (error) throw error;
+      notify("🔓 পরবর্তী অধ্যায় পুরো সার্কেলের জন্য আনলক করা হয়েছে!", "ok");
       onRefresh();
     } catch (er) {
       notify(friendlyError(er), "err");
@@ -436,6 +547,76 @@ export default function WebCircleHub({
                 })}
               </div>
             </div>
+
+            {/* 80% Cohort Reading Practice Gate */}
+            <div className="pt-3 border-t border-slate-100 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs font-bold text-slate-900">
+                    📊 ৮০% কোহর্ট রিডিং প্র্যাকটিস গেট (অধ্যায় {cohortGate.currentGroupChapter})
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    সার্কেলের কমপক্ষে ৮০% সদস্য অধ্যায় {cohortGate.currentGroupChapter}-এর অনুশীলনী জমা দিলে পরবর্তী অধ্যায় সবার জন্য আনলক হবে।
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Pill tone={cohortGate.gateMet ? "emerald" : "amber"}>
+                    {cohortGate.completedMembers}/{cohortGate.totalMembers} জন সম্পন্ন • {cohortGate.percent}% / ৮০%
+                  </Pill>
+                  {(canManageRoles || isAdminOrMentor) && !cohortGate.gateMet && (
+                    <Btn
+                      variant="ghost"
+                      busy={busyAction === "force-unlock"}
+                      onClick={unlockCohortChapter}
+                    >
+                      🔓 মেন্টর ওভাররাইড আনলক
+                    </Btn>
+                  )}
+                </div>
+              </div>
+
+              <div className="relative h-3 w-full rounded-full bg-slate-100 overflow-hidden border border-slate-200">
+                <div
+                  className={`h-full transition-all duration-500 ${
+                    cohortGate.gateMet ? "bg-emerald-600" : "bg-amber-500"
+                  }`}
+                  style={{ width: `${Math.min(100, Math.max(4, cohortGate.percent))}%` }}
+                />
+                <div
+                  className="absolute top-0 bottom-0 w-0.5 bg-slate-800/70"
+                  style={{ left: "80%" }}
+                  title="৮০% কোহর্ট সীমা"
+                />
+              </div>
+
+              {cohortGate.pendingUserIds.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <span className="text-slate-500 font-medium">⏳ রিডিং প্র্যাকটিস বাকি:</span>
+                  {cohortGate.pendingUserIds.map((pid) => {
+                    const pName = profileMap[pid]?.name ?? "সহপাঠী";
+                    return (
+                      <span
+                        key={pid}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-900"
+                      >
+                        {pName}
+                        {pid !== myUid && (
+                          <button
+                            type="button"
+                            disabled={busyAction === `poke-${pid}`}
+                            onClick={() => sendFriendlyPoke(pid)}
+                            className="text-emerald-700 font-bold hover:underline cursor-pointer"
+                            title="বন্ধুকে রিমাইন্ডার পাঠান"
+                          >
+                            👋 Poke
+                          </button>
+                        )}
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </Card>
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
@@ -460,13 +641,26 @@ export default function WebCircleHub({
                   )}
                 </div>
 
-                <div className="space-y-2">
+                <div className="space-y-2.5">
                   {activeCircle.memberIds.map((uid) => {
                     const prof = profileMap[uid];
                     const mStage =
-                      (uid === myUid ? currentStage : publicMemberStages[activeCircle.id]?.[uid]) ??
-                      "Reading Started";
+                      (uid === myUid
+                        ? currentStage
+                        : publicMemberChapterStages[activeCircle.id]?.[
+                            activeCircle.currentGroupChapter
+                          ]?.[uid] ?? publicMemberStages[activeCircle.id]?.[uid]) ??
+                      "Not Started";
+                    const practiceDone =
+                      mStage === "Exercises Submitted" || mStage === "Learning Verified";
                     const isLead = activeCircle.circleLeadId === uid;
+                    const isCircleMentor = activeCircle.supervisorId === uid;
+                    const isPresenter = activeSession?.presenterUserId === uid;
+                    const memberBaseRole = (prof?.baseRole || prof?.role || "member").toLowerCase();
+                    const buddyId =
+                      peerBuddyByKey[
+                        `${activeCircle.id}_${activeCircle.currentGroupChapter}_${uid}`
+                      ] ?? "";
                     const myVoted = activeCircle.circleLeadVotes[myUid] === uid;
                     const voteCount = Object.values(activeCircle.circleLeadVotes).filter(
                       (cand) => cand === uid
@@ -475,45 +669,126 @@ export default function WebCircleHub({
                     return (
                       <div
                         key={uid}
-                        className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 flex items-center justify-between gap-2"
+                        className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2"
                       >
-                        <div className="min-w-0">
-                          <p className="text-xs font-bold text-slate-900 truncate flex items-center gap-1.5">
-                            <span>{prof?.name ?? "গবেষক"}</span>
-                            {isLead && <Pill tone="amber">⭐ লিড</Pill>}
-                            {uid === myUid && <Pill tone="emerald">আমি</Pill>}
-                          </p>
-                          <p className="text-[11px] text-slate-500 truncate">
-                            {prof?.department ?? "একাডেমিক সদস্য"} • {mStage}
-                          </p>
-                        </div>
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0 space-y-1">
+                            <p className="text-xs font-bold text-slate-900 flex flex-wrap items-center gap-1">
+                              <span>{prof?.name ?? "গবেষক"}</span>
+                              {(prof?.role === "admin" || prof?.baseRole === "admin") && (
+                                <Pill tone="red">🛡️ অ্যাডমিন</Pill>
+                              )}
+                              {isCircleMentor && <Pill tone="blue">🎓 মেন্টর</Pill>}
+                              {isLead && <Pill tone="amber">⭐ লিড</Pill>}
+                              {isPresenter && <Pill tone="emerald">🎤 উপস্থাপক</Pill>}
+                              {!isCircleMentor && !isLead && !isPresenter && (
+                                <Pill tone="slate">
+                                  {memberBaseRole === "researcher" ? "🔬 গবেষক" : "🚀 উদ্যোক্তা"}
+                                </Pill>
+                              )}
+                              {uid === myUid && <Pill tone="emerald">আমি</Pill>}
+                            </p>
+                            <p className="text-[11px] text-slate-500 flex flex-wrap items-center gap-1.5">
+                              <span>{prof?.department ?? "একাডেমিক সদস্য"}</span>
+                              <span>•</span>
+                              <span
+                                className={
+                                  practiceDone
+                                    ? "text-emerald-700 font-semibold"
+                                    : "text-amber-700 font-medium"
+                                }
+                              >
+                                {practiceDone
+                                  ? `✓ অধ্যায় ${activeCircle.currentGroupChapter} প্র্যাকটিস সম্পন্ন`
+                                  : `⏳ ${mStage}`}
+                              </span>
+                              {buddyId && profileMap[buddyId] && (
+                                <span className="text-indigo-700 font-medium">
+                                  • 🤝 বাডি: {profileMap[buddyId].name}
+                                </span>
+                              )}
+                            </p>
+                          </div>
 
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            disabled={busyAction === `lead-${uid}`}
-                            onClick={() => voteLead(uid)}
-                            title="সার্কেল লিড হিসেবে ভোট দিন"
-                            className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer ${
-                              myVoted
-                                ? "bg-amber-100 border-amber-300 text-amber-950"
-                                : "bg-white border-slate-200 text-slate-600 hover:bg-slate-100"
-                            }`}
-                          >
-                            <Star className="w-3 h-3" /> {voteCount}
-                          </button>
-
-                          {uid !== myUid && (
+                          <div className="flex items-center gap-1.5 shrink-0">
                             <button
                               type="button"
-                              disabled={busyAction === `poke-${uid}`}
-                              onClick={() => sendFriendlyPoke(uid)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-emerald-50 hover:bg-emerald-100 text-[#0F5132] border border-emerald-200 cursor-pointer"
+                              disabled={busyAction === `lead-${uid}`}
+                              onClick={() => voteLead(uid)}
+                              title="সার্কেল লিড হিসেবে ভোট দিন"
+                              className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer ${
+                                myVoted
+                                  ? "bg-amber-100 border-amber-300 text-amber-950"
+                                  : "bg-white border-slate-200 text-slate-600 hover:bg-slate-100"
+                              }`}
                             >
-                              👋 Poke
+                              <Star className="w-3 h-3" /> {voteCount}
                             </button>
-                          )}
+
+                            {uid !== myUid && (
+                              <button
+                                type="button"
+                                disabled={busyAction === `poke-${uid}`}
+                                onClick={() => sendFriendlyPoke(uid)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-emerald-50 hover:bg-emerald-100 text-[#0F5132] border border-emerald-200 cursor-pointer"
+                              >
+                                👋 Poke
+                              </button>
+                            )}
+                          </div>
                         </div>
+
+                        {canManageRoles && (
+                          <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-200/60 text-[11px]">
+                            <button
+                              type="button"
+                              disabled={isLead || busyAction === `role-assign_circle_lead-${uid}`}
+                              onClick={() => manageCircleRole("assign_circle_lead", uid)}
+                              className="px-2 py-0.5 rounded bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 disabled:opacity-40 cursor-pointer"
+                            >
+                              {isLead ? "✓ সার্কেল লিড" : "⭐ লিড দিন"}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isPresenter || busyAction === `role-assign_presenter-${uid}`}
+                              onClick={() => manageCircleRole("assign_presenter", uid)}
+                              className="px-2 py-0.5 rounded bg-sky-50 hover:bg-sky-100 text-sky-900 border border-sky-200 disabled:opacity-40 cursor-pointer"
+                            >
+                              {isPresenter ? "✓ উপস্থাপক" : "🎤 উপস্থাপক করুন"}
+                            </button>
+                            {isAdminOrMentor && !isCircleMentor && (
+                              <button
+                                type="button"
+                                disabled={busyAction === `role-assign_mentor-${uid}`}
+                                onClick={() => manageCircleRole("assign_mentor", uid)}
+                                className="px-2 py-0.5 rounded bg-violet-50 hover:bg-violet-100 text-violet-900 border border-violet-200 cursor-pointer"
+                              >
+                                🎓 মেন্টর দিন
+                              </button>
+                            )}
+                            {activeCircle.memberIds.length > 1 && (
+                              <select
+                                value={buddyId}
+                                disabled={busyAction === `role-assign_peer_buddy-${uid}`}
+                                onChange={(e) => {
+                                  if (e.target.value) {
+                                    manageCircleRole("assign_peer_buddy", uid, e.target.value);
+                                  }
+                                }}
+                                className="px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-700 text-[11px]"
+                              >
+                                <option value="">🤝 পিয়ার বাডি…</option>
+                                {activeCircle.memberIds
+                                  .filter((other) => other !== uid)
+                                  .map((other) => (
+                                    <option key={other} value={other}>
+                                      🤝 {profileMap[other]?.name ?? "সহপাঠী"}
+                                    </option>
+                                  ))}
+                              </select>
+                            )}
+                          </div>
+                        )}
                       </div>
                     );
                   })}
@@ -556,8 +831,20 @@ export default function WebCircleHub({
               )}
             </div>
 
-            {/* RIGHT: Weekly Poll & Structured Academic Debate Thread */}
+            {/* RIGHT: Group Discussions, Weekly Poll & Structured Academic Debate Thread */}
             <div className="lg:col-span-7 space-y-4">
+              {/* Group Discussions */}
+              <CircleDiscussionPanel
+                circle={activeCircle}
+                chapterNo={activeCircle.currentGroupChapter}
+                myUid={myUid}
+                canManage={canManageRoles}
+                presenterUserId={activeSession?.presenterUserId ?? null}
+                discussions={circleDiscussions}
+                notify={notify}
+                onRefresh={onRefresh}
+              />
+
               {/* Polls */}
               {circlePolls.length > 0 && (
                 <Card className="space-y-3">

@@ -471,4 +471,85 @@ object SparcDomainEngine {
             )
         )
     }
+
+    /**
+     * Enforces the 80% Cohort Reading Practice Gate:
+     * Members cannot advance beyond circle.currentGroupChapter unless >= 80% of joined cohort members
+     * have submitted Reading Practice (EXERCISES_SUBMITTED / LEARNING_VERIFIED), unless user is Mentor/Admin.
+     */
+    fun evaluateCohortGate(
+        circle: StudyCircleGroup?,
+        book: BookItem?,
+        publicMemberChapterStages: Map<String, Map<Int, Map<String, ProgressStage>>>,
+        myProgress: Map<Int, ChapterProgressState>,
+        user: UserProfile
+    ): CohortGateStatus {
+        val isManagerBypass =
+            user.role.isMentorOrAdmin ||
+                (circle != null && circle.supervisorId == user.id)
+        val totalChapters = maxOf(1, book?.chapters?.size ?: 1)
+
+        if (circle == null) {
+            val highestCompleted = myProgress.values
+                .filter {
+                    it.stage == ProgressStage.EXERCISES_SUBMITTED ||
+                        it.stage == ProgressStage.LEARNING_VERIFIED
+                }
+                .maxOfOrNull { it.chapterNo } ?: 0
+            val unlocked = if (isManagerBypass) {
+                totalChapters
+            } else {
+                minOf(totalChapters, maxOf(1, highestCompleted + 1))
+            }
+            return CohortGateStatus(
+                circleId = null,
+                currentGroupChapter = unlocked,
+                maxUnlockedChapterNo = unlocked,
+                totalMembers = 1,
+                completedMembers = if (highestCompleted > 0) 1 else 0,
+                percent = if (highestCompleted > 0) 100 else 0,
+                gateMet = true,
+                isManagerBypass = isManagerBypass
+            )
+        }
+
+        val currentCh = circle.currentGroupChapter.coerceIn(1, totalChapters)
+        val members = circle.memberIds.ifEmpty { listOf(user.id) }.distinct()
+        val stageMap = (publicMemberChapterStages[circle.id]?.get(currentCh) ?: emptyMap()).toMutableMap()
+        myProgress[currentCh]?.let { mine ->
+            if (mine.circleId == circle.id) {
+                stageMap[user.id] = mine.stage
+            }
+        }
+
+        val completed = mutableListOf<String>()
+        val pending = mutableListOf<String>()
+        members.forEach { uid ->
+            val st = stageMap[uid] ?: ProgressStage.NOT_STARTED
+            if (st == ProgressStage.EXERCISES_SUBMITTED || st == ProgressStage.LEARNING_VERIFIED) {
+                completed.add(uid)
+            } else {
+                pending.add(uid)
+            }
+        }
+
+        val total = members.size
+        val pct = if (total > 0) ((completed.size * 100.0) / total).toInt().coerceIn(0, 100) else 0
+        val gateMet = total > 0 && (completed.size * 100) >= (total * 80)
+        val unlockedByCohort = minOf(totalChapters, if (gateMet) currentCh + 1 else currentCh)
+
+        return CohortGateStatus(
+            circleId = circle.id,
+            currentGroupChapter = currentCh,
+            maxUnlockedChapterNo = if (isManagerBypass) totalChapters else unlockedByCohort,
+            totalMembers = total,
+            completedMembers = completed.size,
+            percent = pct,
+            thresholdPercent = 80,
+            gateMet = gateMet,
+            isManagerBypass = isManagerBypass,
+            completedUserIds = completed,
+            pendingUserIds = pending
+        )
+    }
 }

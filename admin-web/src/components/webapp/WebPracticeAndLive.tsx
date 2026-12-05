@@ -21,24 +21,29 @@ import {
   Video,
 } from "lucide-react";
 import { friendlyError, server, shortDate } from "@/lib/server";
-import type {
-  QuizReleaseMode,
-  WebBook,
-  WebChapter,
-  WebCircle,
-  WebCustomization,
-  WebGamifiedRun,
-  WebProfile,
-  WebProgress,
-  WebQuestion,
-  WebQuizDuel,
-  WebSession,
+import {
+  computeCircleChapterGate,
+  type ProgressStage,
+  type QuizReleaseMode,
+  type WebBook,
+  type WebChapter,
+  type WebCircle,
+  type WebCustomization,
+  type WebDiscussionPost,
+  type WebGamifiedRun,
+  type WebProfile,
+  type WebProgress,
+  type WebQuestion,
+  type WebQuizDuel,
+  type WebSession,
 } from "@/lib/webappData";
 import { Btn, Card, Empty, Pill, inputCls } from "@/components/ui";
 import GamifiedPracticeArena from "@/components/webapp/GamifiedPracticeArena";
+import CircleDiscussionPanel from "@/components/webapp/CircleDiscussionPanel";
 
 interface Props {
   myUid: string;
+  myRole?: string;
   myName: string;
   myPoints?: number;
   myBadges?: string[];
@@ -53,7 +58,9 @@ interface Props {
   selectedChapterNo: number;
   onSelectChapterNo: (no: number) => void;
   myProgress: WebProgress[];
+  publicMemberChapterStages?: Record<string, Record<number, Record<string, ProgressStage>>>;
   sessions: WebSession[];
+  circleDiscussions?: WebDiscussionPost[];
   notify: (msg: string, tone?: "ok" | "err") => void;
   onRefresh: () => void;
 }
@@ -255,8 +262,29 @@ function formatCountdownUntil(isoTarget: string | null | undefined, nowMs: numbe
   return `${mins} মিনিট ${secs} সেকেন্ড পর`;
 }
 
+function buildSlideEmbedUrl(url: string): string {
+  const clean = url.trim();
+  if (!clean) return "";
+  // Google Slides: convert /edit or /view to /embed
+  const gSlidesMatch = clean.match(/https:\/\/docs\.google\.com\/presentation\/d\/([a-zA-Z0-9_-]+)/);
+  if (gSlidesMatch) {
+    return `https://docs.google.com/presentation/d/${gSlidesMatch[1]}/embed?start=false&loop=false&delayms=5000`;
+  }
+  // Google Drive file preview
+  const gDriveMatch = clean.match(/https:\/\/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/);
+  if (gDriveMatch) {
+    return `https://drive.google.com/file/d/${gDriveMatch[1]}/preview`;
+  }
+  // Canva view -> embed
+  if (clean.includes("canva.com/design/") && !clean.includes("embed")) {
+    return clean.includes("?") ? `${clean}&embed` : `${clean}?embed`;
+  }
+  return clean;
+}
+
 export default function WebPracticeAndLive({
   myUid,
+  myRole = "member",
   myName,
   myPoints = 0,
   myBadges = [],
@@ -271,7 +299,9 @@ export default function WebPracticeAndLive({
   selectedChapterNo,
   onSelectChapterNo,
   myProgress,
+  publicMemberChapterStages = {},
   sessions,
+  circleDiscussions = [],
   notify,
   onRefresh,
 }: Props) {
@@ -300,7 +330,11 @@ export default function WebPracticeAndLive({
   const [savingRatings, setSavingRatings] = useState(false);
   const [embedLiveOpen, setEmbedLiveOpen] = useState(false);
   const [slideUrlInput, setSlideUrlInput] = useState("");
+  const [selectedPresenterId, setSelectedPresenterId] = useState("");
   const [savingSlide, setSavingSlide] = useState(false);
+  const [uploadingSlidePdf, setUploadingSlidePdf] = useState(false);
+  const [unlockingGate, setUnlockingGate] = useState(false);
+  const [showSlideEmbed, setShowSlideEmbed] = useState(true);
 
   const preferredCircle = useMemo(() => {
     const byExplicit = circles.find((c) => c.id === activeCircleId);
@@ -340,14 +374,46 @@ export default function WebPracticeAndLive({
     return preferredCircle;
   }, [circles, activeCircleId, activeBook, myUid, preferredCircle]);
 
+  const cohortGate = useMemo(
+    () =>
+      computeCircleChapterGate(
+        activeCircle,
+        activeBook,
+        publicMemberChapterStages,
+        myProgress,
+        myRole,
+        myUid
+      ),
+    [activeCircle, activeBook, publicMemberChapterStages, myProgress, myRole, myUid]
+  );
+
+  const canManageLive = useMemo(() => {
+    const r = myRole.toLowerCase();
+    return (
+      r === "admin" ||
+      r === "supervisor" ||
+      r === "mentor" ||
+      Boolean(
+        activeCircle &&
+          (activeCircle.supervisorId === myUid ||
+            activeCircle.circleLeadId === myUid ||
+            activeCircle.createdBy === myUid)
+      )
+    );
+  }, [myRole, activeCircle, myUid]);
+
   const activeChapter: WebChapter | null = useMemo(() => {
     if (!activeBook) return null;
+    const maxCh = cohortGate.isManagerBypass
+      ? Number.MAX_SAFE_INTEGER
+      : cohortGate.maxUnlockedChapterNo;
+    const safeNo = Math.min(selectedChapterNo, maxCh);
     return (
-      activeBook.chapters.find((c) => c.chapterNo === selectedChapterNo) ??
+      activeBook.chapters.find((c) => c.chapterNo === safeNo) ??
       activeBook.chapters[0] ??
       null
     );
-  }, [activeBook, selectedChapterNo]);
+  }, [activeBook, selectedChapterNo, cohortGate]);
 
   const currentProgress = useMemo(() => {
     if (!activeCircle || !activeChapter) return null;
@@ -711,19 +777,81 @@ export default function WebPracticeAndLive({
     () => (activeCircle ? sessions.filter((s) => s.circleId === activeCircle.id) : sessions),
     [sessions, activeCircle]
   );
+
+  const activeChapterSession = useMemo(() => {
+    const targetCh = activeChapter?.chapterNo ?? activeCircle?.currentGroupChapter ?? 1;
+    return (
+      circleSessions.find((s) => (s.chapterNo ?? 1) === targetCh) ??
+      circleSessions[0] ??
+      null
+    );
+  }, [circleSessions, activeChapter, activeCircle]);
+
   const liveMeetingUrl = useMemo(() => {
     return (
+      activeChapterSession?.meetingUrl ||
       circleSessions[0]?.meetingUrl ||
       activeCircle?.defaultMeetingUrl ||
       `${customization.customJitsiUrl}/SPARC_${(activeCircle?.id ?? "Cohort").slice(0, 8)}`
     );
-  }, [circleSessions, activeCircle, customization.customJitsiUrl]);
+  }, [activeChapterSession, circleSessions, activeCircle, customization.customJitsiUrl]);
   const isJitsiRoom = useMemo(
     () =>
       /jit\.si|jitsi/i.test(liveMeetingUrl) ||
       (customization.customJitsiUrl && liveMeetingUrl.startsWith(customization.customJitsiUrl)),
     [liveMeetingUrl, customization.customJitsiUrl]
   );
+
+  const upsertLiveSlide = async (overrideSlideUrl?: string, overridePresenterId?: string) => {
+    if (!activeCircle) return;
+    const chNo = activeChapter?.chapterNo ?? activeCircle.currentGroupChapter ?? 1;
+    const cleanUrl = (overrideSlideUrl ?? slideUrlInput).trim();
+    const presenterToSave = overridePresenterId ?? (selectedPresenterId || activeChapterSession?.presenterUserId || null);
+    if (!cleanUrl && !overridePresenterId) {
+      notify("স্লাইড লিংক দিন অথবা পিডিএফ ফাইল আপলোড করুন।", "err");
+      return;
+    }
+    setSavingSlide(true);
+    try {
+      const { error } = await server().rpc("upsert_live_session_slide_rpc", {
+        p_circle_id: activeCircle.id,
+        p_chapter_no: chNo,
+        p_slide_url: cleanUrl || null,
+        p_presenter_user_id: presenterToSave,
+        p_title: `${activeCircle.name} — অধ্যায় ${chNo} লাইভ সেশন`,
+      });
+      if (error) throw error;
+      if (!overridePresenterId) setSlideUrlInput("");
+      notify("✓ লাইভ সেশন স্লাইড ও উপস্থাপক সংরক্ষিত হয়েছে!", "ok");
+      onRefresh();
+    } catch (er) {
+      notify(friendlyError(er), "err");
+    } finally {
+      setSavingSlide(false);
+    }
+  };
+
+  const uploadLiveSlidePdf = async (file: File) => {
+    if (!activeCircle) return;
+    setUploadingSlidePdf(true);
+    try {
+      const chNo = activeChapter?.chapterNo ?? activeCircle.currentGroupChapter ?? 1;
+      const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+      const storagePath = `session-slides/${activeCircle.id}/ch${chNo}_${Date.now()}_${safeName}`;
+      const sb = server();
+      const up = await sb.storage.from("sparc-books").upload(storagePath, file, {
+        upsert: true,
+        contentType: file.type || "application/pdf",
+      });
+      if (up.error) throw up.error;
+      const pubUrl = sb.storage.from("sparc-books").getPublicUrl(storagePath).data.publicUrl;
+      await upsertLiveSlide(pubUrl);
+    } catch (er) {
+      notify(friendlyError(er), "err");
+    } finally {
+      setUploadingSlidePdf(false);
+    }
+  };
 
   const attachSessionSlide = async (sessionId: string) => {
     if (!slideUrlInput.trim()) return;
@@ -744,6 +872,24 @@ export default function WebPracticeAndLive({
       notify(friendlyError(er), "err");
     } finally {
       setSavingSlide(false);
+    }
+  };
+
+  const unlockCohortChapter = async () => {
+    if (!activeCircle) return;
+    setUnlockingGate(true);
+    try {
+      const { error } = await server().rpc("evaluate_circle_chapter_progression_rpc", {
+        p_circle_id: activeCircle.id,
+        p_force_unlock: true,
+      });
+      if (error) throw error;
+      notify("🔓 পরবর্তী অধ্যায় পুরো সার্কেলের জন্য আনলক করা হয়েছে!", "ok");
+      onRefresh();
+    } catch (er) {
+      notify(friendlyError(er), "err");
+    } finally {
+      setUnlockingGate(false);
     }
   };
 
@@ -1223,14 +1369,29 @@ export default function WebPracticeAndLive({
           {activeBook && (
             <select
               value={activeChapter?.chapterNo ?? 1}
-              onChange={(e) => onSelectChapterNo(Number(e.target.value))}
+              onChange={(e) => {
+                const targetCh = Number(e.target.value);
+                if (!cohortGate.isManagerBypass && targetCh > cohortGate.maxUnlockedChapterNo) {
+                  notify(
+                    `🔒 অধ্যায় ${cohortGate.currentGroupChapter}-এ সার্কেলের ${cohortGate.completedMembers}/${cohortGate.totalMembers} জন (${cohortGate.percent}%) রিডিং প্র্যাকটিস শেষ করেছেন। ন্যূনতম ৮০% সম্পন্ন হলে অধ্যায় ${targetCh} আনলক হবে!`,
+                    "err"
+                  );
+                  return;
+                }
+                onSelectChapterNo(targetCh);
+              }}
               className={`${inputCls} w-auto text-xs font-semibold`}
             >
-              {activeBook.chapters.map((ch) => (
-                <option key={ch.id} value={ch.chapterNo}>
-                  অধ্যায় {ch.chapterNo}: {ch.title} ({ch.questions.length} প্রশ্ন)
-                </option>
-              ))}
+              {activeBook.chapters.map((ch) => {
+                const locked =
+                  !cohortGate.isManagerBypass && ch.chapterNo > cohortGate.maxUnlockedChapterNo;
+                return (
+                  <option key={ch.id} value={ch.chapterNo}>
+                    {locked ? "🔒 " : ""}অধ্যায় {ch.chapterNo}: {ch.title} ({ch.questions.length} প্রশ্ন)
+                    {locked ? " — ৮০% কোহর্ট লক" : ""}
+                  </option>
+                );
+              })}
             </select>
           )}
         </div>
@@ -1244,6 +1405,48 @@ export default function WebPracticeAndLive({
              SCREEN 1: EXERCISE STUDIO 2.0 LAUNCHPAD + GAMIFIED ARCADE
              ================================================================= */
           <div className="space-y-5">
+            {activeCircle && (
+              <Card className="p-4 bg-gradient-to-r from-[#0F5132]/5 via-white to-amber-50/40 border-[#0F5132]/20 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-extrabold text-slate-900">
+                      📊 সার্কেল কোহর্ট গেট — অধ্যায় {cohortGate.currentGroupChapter} (সর্বনিম্ন ৮০% রিডিং প্র্যাকটিস)
+                    </p>
+                    <p className="text-[11px] text-slate-600">
+                      {cohortGate.gateMet
+                        ? `🎉 ${cohortGate.percent}% সদস্য রিডিং প্র্যাকটিস সম্পন্ন করেছেন — পরবর্তী অধ্যায় আনলক আছে!`
+                        : `আরও ${Math.max(
+                            1,
+                            Math.ceil(cohortGate.totalMembers * 0.8) - cohortGate.completedMembers
+                          )} জন সদস্য রিডিং প্র্যাকটিস জমা দিলেই সবার জন্য পরবর্তী অধ্যায় খুলে যাবে।`}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Pill tone={cohortGate.gateMet ? "emerald" : "amber"}>
+                      {cohortGate.completedMembers}/{cohortGate.totalMembers} জন ({cohortGate.percent}% / ৮০%)
+                    </Pill>
+                    {canManageLive && !cohortGate.gateMet && (
+                      <Btn variant="ghost" busy={unlockingGate} onClick={unlockCohortChapter}>
+                        🔓 মেন্টর ওভাররাইড আনলক
+                      </Btn>
+                    )}
+                  </div>
+                </div>
+                <div className="relative h-2.5 w-full rounded-full bg-slate-200 overflow-hidden">
+                  <div
+                    className={`h-full transition-all duration-500 ${
+                      cohortGate.gateMet ? "bg-emerald-600" : "bg-amber-500"
+                    }`}
+                    style={{ width: `${Math.min(100, Math.max(4, cohortGate.percent))}%` }}
+                  />
+                  <div
+                    className="absolute top-0 bottom-0 w-0.5 bg-slate-900/70"
+                    style={{ left: "80%" }}
+                    title="৮০% সীমা"
+                  />
+                </div>
+              </Card>
+            )}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
             {/* Left Column: Reading Section Checklist + Circular Progress Ring */}
             <Card className="lg:col-span-4 flex flex-col justify-between space-y-4">
@@ -2029,6 +2232,137 @@ export default function WebPracticeAndLive({
             </Card>
           )}
 
+          {/* ALWAYS-AVAILABLE LIVE SESSION SLIDE STUDIO & EMBEDDED VIEWER */}
+          {activeCircle && (
+            <Card className="space-y-4 border-indigo-200 bg-gradient-to-br from-indigo-50/40 via-white to-emerald-50/30">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-indigo-100 text-indigo-900">
+                    📊 লাইভ সেশন স্লাইড স্টুডিও ও ভিউয়ার
+                  </span>
+                  <h3 className="text-base font-extrabold text-slate-900 mt-1">
+                    অধ্যায় {activeChapter?.chapterNo ?? activeCircle.currentGroupChapter} — প্রেজেন্টেশন স্লাইড
+                  </h3>
+                  <p className="text-xs text-slate-600">
+                    উপস্থাপক:{" "}
+                    <strong>
+                      {activeChapterSession?.presenterName ||
+                        profiles.find((p) => p.id === activeChapterSession?.presenterUserId)?.name ||
+                        profiles.find((p) => p.id === activeCircle.circleLeadId)?.name ||
+                        "সদস্য / উপস্থাপক"}
+                    </strong>{" "}
+                    • সরাসরি PDF ফাইল আপলোড করুন অথবা Google Slides / Canva / Drive লিংক যুক্ত করুন।
+                  </p>
+                </div>
+
+                {activeChapterSession?.slideUploadUrl && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Btn variant="ghost" onClick={() => setShowSlideEmbed((v) => !v)}>
+                      {showSlideEmbed ? "প্রিভিউ লুকান" : "📺 রুমের ভেতরেই স্লাইড দেখুন"}
+                    </Btn>
+                    <a
+                      href={activeChapterSession.slideUploadUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0F5132] text-white text-xs font-bold"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" /> ফুল স্ক্রিনে খুলুন
+                    </a>
+                  </div>
+                )}
+              </div>
+
+              {/* Embedded Slide Viewer */}
+              {activeChapterSession?.slideUploadUrl && showSlideEmbed && (
+                <div className="rounded-2xl overflow-hidden border-2 border-indigo-200 bg-slate-900 shadow-sm">
+                  <iframe
+                    src={buildSlideEmbedUrl(activeChapterSession.slideUploadUrl)}
+                    className="w-full h-[460px] border-0 bg-white"
+                    title={`Live Slide Chapter ${activeChapter?.chapterNo ?? 1}`}
+                    allowFullScreen
+                  />
+                </div>
+              )}
+
+              {/* Upload / Attach Controls (Managers, Assigned Presenter, or First-time Upload) */}
+              {(canManageLive ||
+                !activeChapterSession?.presenterUserId ||
+                activeChapterSession.presenterUserId === myUid) && (
+                <div className="p-3.5 rounded-xl bg-white border border-slate-200 space-y-3">
+                  <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-center">
+                    <div className="md:col-span-6 flex gap-2">
+                      <input
+                        value={slideUrlInput}
+                        onChange={(e) => setSlideUrlInput(e.target.value)}
+                        placeholder="Google Slides / Canva / PDF স্লাইড লিংক দিন…"
+                        className={inputCls}
+                      />
+                      <Btn busy={savingSlide} onClick={() => upsertLiveSlide()}>
+                        স্লাইড সেভ
+                      </Btn>
+                    </div>
+
+                    <div className="md:col-span-3">
+                      <label className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-200 text-xs font-bold cursor-pointer">
+                        <span>{uploadingSlidePdf ? "আপলোড হচ্ছে…" : "📤 PDF ফাইল আপলোড"}</span>
+                        <input
+                          type="file"
+                          accept=".pdf,application/pdf"
+                          disabled={uploadingSlidePdf}
+                          className="hidden"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            if (f) uploadLiveSlidePdf(f);
+                            e.currentTarget.value = "";
+                          }}
+                        />
+                      </label>
+                    </div>
+
+                    {canManageLive && activeCircle.memberIds.length > 0 && (
+                      <div className="md:col-span-3">
+                        <select
+                          value={selectedPresenterId || activeChapterSession?.presenterUserId || ""}
+                          onChange={(e) => {
+                            const nextId = e.target.value;
+                            setSelectedPresenterId(nextId);
+                            if (nextId) upsertLiveSlide(undefined, nextId);
+                          }}
+                          className={`${inputCls} text-xs font-semibold`}
+                        >
+                          <option value="">🎤 উপস্থাপক নির্বাচন করুন…</option>
+                          {activeCircle.memberIds.map((uid) => {
+                            const name = profiles.find((p) => p.id === uid)?.name ?? "সহপাঠী";
+                            return (
+                              <option key={uid} value={uid}>
+                                🎤 {name}
+                              </option>
+                            );
+                          })}
+                        </select>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </Card>
+          )}
+
+          {/* LIVE GROUP DISCUSSION INSIDE SESSION ROOM */}
+          {activeCircle && (
+            <CircleDiscussionPanel
+              circle={activeCircle}
+              chapterNo={activeChapter?.chapterNo ?? activeCircle.currentGroupChapter}
+              myUid={myUid}
+              canManage={canManageLive}
+              presenterUserId={activeChapterSession?.presenterUserId ?? null}
+              discussions={circleDiscussions}
+              notify={notify}
+              onRefresh={onRefresh}
+              compact
+            />
+          )}
+
           {circleSessions.length > 0 && (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {circleSessions.map((ses) => (
@@ -2067,7 +2401,7 @@ export default function WebPracticeAndLive({
                     </a>
                   )}
 
-                  {ses.presenterUserId === myUid && (
+                  {(ses.presenterUserId === myUid || canManageLive) && (
                     <div className="flex gap-2 pt-2 border-t border-slate-100">
                       <input
                         value={slideUrlInput}

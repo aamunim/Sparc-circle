@@ -142,13 +142,37 @@ fun StudyCircleScreen(
     val peerBuddyUserIds = remember(state.circleMemberProgress) {
         state.circleMemberProgress.mapNotNull { it.peerBuddyId }.toSet()
     }
+    val gateBook = remember(state.books, circle.bookId) {
+        state.books.find { it.id == circle.bookId } ?: state.books.firstOrNull()
+    }
+    val cohortGate = remember(
+        circle,
+        gateBook,
+        state.publicMemberChapterStages,
+        state.myChapterProgress,
+        state.currentUser
+    ) {
+        SparcDomainEngine.evaluateCohortGate(
+            circle = circle,
+            book = gateBook,
+            publicMemberChapterStages = state.publicMemberChapterStages,
+            myProgress = state.myChapterProgress,
+            user = state.currentUser
+        )
+    }
+    val activeCircleSession = remember(state.sessions, circle.id, circle.currentGroupChapter) {
+        state.sessions.firstOrNull {
+            it.circleId == circle.id && (it.chapterNo ?: 1) == circle.currentGroupChapter
+        } ?: state.sessions.firstOrNull { it.circleId == circle.id }
+    }
+    val activePresenterId = activeCircleSession?.presenterUserId
 
     Column(modifier = Modifier.fillMaxSize()) {
         Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
             SparcSegmentedPills(
                 options = listOf(
                     tr("হোম ও সার্কেল হাব", "Home & Circle Hub"),
-                    tr("ভোটিং, Poke ও ডিবেট", "Voting, Poke & Debate")
+                    tr("গেট, রোল, আলোচনা ও ডিবেট", "Gate, Roles & Discussion")
                 ),
                 selectedIndex = subTab,
                 onSelect = { subTab = it }
@@ -566,6 +590,284 @@ fun StudyCircleScreen(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+                // 1. 80% Cohort Reading Practice Gate Card
+                item {
+                    SparcScholarlyCard {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    tr(
+                                        "📊 ৮০% কোহর্ট রিডিং প্র্যাকটিস গেট (অধ্যায় ${cohortGate.currentGroupChapter})",
+                                        "📊 80% Cohort Reading Practice Gate (Ch ${cohortGate.currentGroupChapter})"
+                                    ),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = p.text
+                                )
+                                Text(
+                                    tr(
+                                        "কমপক্ষে ৮০% সদস্য রিডিং প্র্যাকটিস শেষ করলে পরবর্তী অধ্যায় আনলক হবে।",
+                                        "Next chapter unlocks once >= 80% complete Reading Practice."
+                                    ),
+                                    fontSize = 11.5.sp,
+                                    color = p.muted
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (cohortGate.gateMet) p.primarySoft else p.accentSoft
+                            ) {
+                                Text(
+                                    text = "${cohortGate.completedMembers}/${cohortGate.totalMembers} • ${cohortGate.percent}%/৮০%",
+                                    color = if (cohortGate.gateMet) p.primarySoftText else p.accentText,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+
+                        LinearProgressIndicator(
+                            progress = { (cohortGate.percent / 100f).coerceIn(0f, 1f) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(8.dp)
+                                .clip(RoundedCornerShape(50)),
+                            color = if (cohortGate.gateMet) p.primary else p.accent,
+                            trackColor = p.border
+                        )
+
+                        if (cohortGate.pendingUserIds.isNotEmpty()) {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                items(cohortGate.pendingUserIds.size) { idx ->
+                                    val pid = cohortGate.pendingUserIds[idx]
+                                    val pName = trContent(allUsersById[pid]?.name ?: "সহপাঠী").split(" ").first()
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = p.cardAlt,
+                                        border = BorderStroke(1.dp, p.border),
+                                        modifier = Modifier.clickable(enabled = pid != state.currentUser.id) {
+                                            allUsersById[pid]?.let { targetUser ->
+                                                repository.sendPokeToMember(
+                                                    circleId = circle.id,
+                                                    receiver = targetUser,
+                                                    presetMessage = SparcDomainEngine.PRESET_POKE_MESSAGES.first()
+                                                )
+                                            }
+                                        }
+                                    ) {
+                                        Text(
+                                            text = if (pid != state.currentUser.id) "⏳ $pName • 👋 Poke" else "⏳ $pName",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = p.text,
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (canManageCircle && !cohortGate.gateMet) {
+                            SparcPrimaryButton(
+                                text = tr("🔓 পরবর্তী অধ্যায় আনলক করুন (মেন্টর ওভাররাইড)", "🔓 Force Unlock Next Chapter (Mentor)"),
+                                onClick = {
+                                    repository.evaluateCircleChapterProgression(circle.id, forceUnlock = true)
+                                }
+                            )
+                        }
+                    }
+                }
+
+                // 2. Role Management Matrix Card
+                item {
+                    val allMemberUsers = remember(circle.memberIds, allUsersById) {
+                        circle.memberIds.distinct().mapNotNull { allUsersById[it] }
+                            .ifEmpty { listOf(state.currentUser) }
+                    }
+                    SparcScholarlyCard {
+                        Text(
+                            tr("🎭 সার্কেল রোল ম্যানেজমেন্ট ও দায়িত্ব বণ্টন", "🎭 Circle Role Management & Assignments"),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = p.text
+                        )
+                        Text(
+                            tr(
+                                "অ্যাডমিন/মেন্টর/সার্কেল লিড এখান থেকে ⭐ লিড, 🎤 উপস্থাপক এবং 🤝 পিয়ার বাডি নির্ধারণ করতে পারবেন।",
+                                "Managers can assign ⭐ Circle Lead, 🎤 Chapter Presenter, and 🤝 Peer Buddy."
+                            ),
+                            fontSize = 11.5.sp,
+                            color = p.muted
+                        )
+
+                        allMemberUsers.forEach { member ->
+                            val isLead = circle.circleLeadId == member.id
+                            val isMentor = circle.supervisorId == member.id
+                            val isPresenter = activePresenterId == member.id
+                            val chStage = state.publicMemberChapterStages[circle.id]?.get(circle.currentGroupChapter)?.get(member.id)
+                                ?: if (member.id == state.currentUser.id) state.myChapterProgress[circle.currentGroupChapter]?.stage else null
+                                ?: ProgressStage.NOT_STARTED
+                            val practiceDone = chStage == ProgressStage.EXERCISES_SUBMITTED || chStage == ProgressStage.LEARNING_VERIFIED
+                            val roleLabel = buildList {
+                                if (member.role == UserRole.ADMIN) add("🛡️ অ্যাডমিন")
+                                if (isMentor) add("🎓 মেন্টর")
+                                if (isLead) add("⭐ লিড")
+                                if (isPresenter) add("🎤 উপস্থাপক")
+                                if (isEmpty()) add("${member.role.badgeEmoji} ${member.role.shortBn}")
+                            }.joinToString(" • ")
+
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = p.cardAlt,
+                                border = BorderStroke(1.dp, p.border),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                "${trContent(member.name)}${if (member.id == state.currentUser.id) " (আমি)" else ""}",
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 12.5.sp,
+                                                color = p.text
+                                            )
+                                            Text(
+                                                roleLabel,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = p.primary
+                                            )
+                                        }
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = if (practiceDone) p.primarySoft else p.card
+                                        ) {
+                                            Text(
+                                                text = if (practiceDone) tr("✓ প্র্যাকটিস শেষ", "✓ Done") else tr("⏳ বাকি", "⏳ Pending"),
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (practiceDone) p.primarySoftText else p.muted,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    }
+
+                                    if (canManageCircle) {
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            item {
+                                                Surface(
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    color = if (isLead) p.primary else p.card,
+                                                    border = BorderStroke(1.dp, p.border),
+                                                    modifier = Modifier.clickable(enabled = !isLead) {
+                                                        repository.manageCircleRole(circle.id, "assign_circle_lead", member.id, circle.currentGroupChapter)
+                                                    }
+                                                ) {
+                                                    Text(
+                                                        if (isLead) "✓ ⭐ লিড" else "⭐ লিড দিন",
+                                                        color = if (isLead) Color.White else p.text,
+                                                        fontSize = 10.5.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                    )
+                                                }
+                                            }
+                                            item {
+                                                Surface(
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    color = if (isPresenter) p.primary else p.card,
+                                                    border = BorderStroke(1.dp, p.border),
+                                                    modifier = Modifier.clickable(enabled = !isPresenter) {
+                                                        repository.manageCircleRole(circle.id, "assign_presenter", member.id, circle.currentGroupChapter)
+                                                    }
+                                                ) {
+                                                    Text(
+                                                        if (isPresenter) "✓ 🎤 উপস্থাপক" else "🎤 উপস্থাপক",
+                                                        color = if (isPresenter) Color.White else p.text,
+                                                        fontSize = 10.5.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                    )
+                                                }
+                                            }
+                                            if (state.currentUser.role.isMentorOrAdmin && !isMentor) {
+                                                item {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        color = p.card,
+                                                        border = BorderStroke(1.dp, p.border),
+                                                        modifier = Modifier.clickable {
+                                                            repository.manageCircleRole(circle.id, "assign_mentor", member.id, circle.currentGroupChapter)
+                                                        }
+                                                    ) {
+                                                        Text(
+                                                            "🎓 মেন্টর",
+                                                            color = p.text,
+                                                            fontSize = 10.5.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            val buddyCandidate = allMemberUsers.firstOrNull { it.id != member.id }
+                                            if (buddyCandidate != null) {
+                                                item {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        color = p.card,
+                                                        border = BorderStroke(1.dp, p.border),
+                                                        modifier = Modifier.clickable {
+                                                            repository.manageCircleRole(
+                                                                circleId = circle.id,
+                                                                action = "assign_peer_buddy",
+                                                                targetUserId = member.id,
+                                                                chapterNo = circle.currentGroupChapter,
+                                                                secondaryUserId = buddyCandidate.id
+                                                            )
+                                                        }
+                                                    ) {
+                                                        Text(
+                                                            "🤝 বাডি: ${trContent(buddyCandidate.name).split(" ").first()}",
+                                                            color = p.text,
+                                                            fontSize = 10.5.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 3. Real-Time Group Discussion Room
+                item {
+                    CircleDiscussionSection(
+                        circle = circle,
+                        chapterNo = circle.currentGroupChapter,
+                        myUid = state.currentUser.id,
+                        canManage = canManageCircle,
+                        presenterUserId = activePresenterId,
+                        discussions = state.circleDiscussions,
+                        repository = repository
+                    )
+                }
+
                 item {
                     SparcScholarlyCard {
                         Row(

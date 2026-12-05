@@ -48,6 +48,8 @@ data class SparcAppState(
     val walletHistory: List<WalletTransactionItem>,
     val gamifiedRuns: List<GamifiedRunItem> = emptyList(),
     val quizDuels: List<QuizDuelItem> = emptyList(),
+    val publicMemberChapterStages: Map<String, Map<Int, Map<String, ProgressStage>>> = emptyMap(),
+    val circleDiscussions: List<CircleDiscussionItem> = emptyList(),
     val lastAiFeedback: AiWritingFeedback? = null,
     val issuedCertificateCode: String = "",
     val statusBannerMessage: String? = null
@@ -193,6 +195,8 @@ class SparcRepository(
             supervisionDeals = snap.supervisionDeals,
             gamifiedRuns = snap.gamifiedRuns,
             quizDuels = snap.quizDuels,
+            publicMemberChapterStages = snap.publicMemberChapterStages,
+            circleDiscussions = snap.circleDiscussions,
             statusBannerMessage = bannerOverride
         )
     }
@@ -2086,35 +2090,173 @@ class SparcRepository(
     }
 
     fun uploadSessionSlide(sessionId: String, fileName: String) {
-        var ok = false
         _state.update { s ->
-            val target = s.sessions.find { it.id == sessionId } ?: return@update s
-            if (target.hoursUntilSession < 24) {
-                return@update s.copy(
-                    statusBannerMessage = if (s.appLanguage == "en") {
-                        "Slides must be uploaded at least 24 hours before the session."
-                    } else {
-                        "সেশনের অন্তত ২৪ ঘণ্টা আগে স্লাইড আপলোড করতে হয়।"
-                    }
-                )
-            }
-            ok = true
             s.copy(
                 sessions = s.sessions.map {
                     if (it.id == sessionId) it.copy(slideUploaded = true, slideFileName = fileName) else it
                 },
                 statusBannerMessage = if (s.appLanguage == "en") {
-                    "Slides ($fileName) uploaded successfully!"
+                    "Slides ($fileName) attached!"
                 } else {
-                    "স্লাইড ($fileName) সফলভাবে আপলোড হয়েছে!"
+                    "স্লাইড ($fileName) সফলভাবে যুক্ত হয়েছে!"
                 }
             )
         }
-        if (ok) {
-            launchRemoteSync {
-                supabaseClient.uploadSessionSlideRemote(sessionId, fileName).getOrThrow()
-                syncFromSupabaseNow(silent = true)
+        launchRemoteSync {
+            supabaseClient.uploadSessionSlideRemote(sessionId, fileName).getOrThrow()
+            syncFromSupabaseNow(silent = true)
+        }
+    }
+
+    fun evaluateCircleChapterProgression(circleId: String, forceUnlock: Boolean = false) {
+        launchRemoteSync {
+            val newCh = supabaseClient.evaluateCircleChapterProgressionRemote(circleId, forceUnlock).getOrThrow()
+            syncFromSupabaseNow(silent = true)
+            _state.update { s ->
+                s.copy(
+                    statusBannerMessage = msg(
+                        "🔓 কোহর্ট বর্তমান অধ্যায়: অধ্যায় $newCh!",
+                        "🔓 Cohort active chapter updated to Chapter $newCh!"
+                    )
+                )
             }
+        }
+    }
+
+    fun manageCircleRole(
+        circleId: String,
+        action: String,
+        targetUserId: String,
+        chapterNo: Int? = null,
+        secondaryUserId: String? = null,
+        platformRole: String? = null
+    ) {
+        launchRemoteSync {
+            supabaseClient.manageCircleRolesRemote(
+                circleId = circleId,
+                action = action,
+                targetUserId = targetUserId,
+                chapterNo = chapterNo,
+                secondaryUserId = secondaryUserId,
+                platformRole = platformRole
+            ).getOrThrow()
+            syncFromSupabaseNow(silent = true)
+            _state.update { s ->
+                s.copy(
+                    statusBannerMessage = msg(
+                        "🎭 সার্কেলের দায়িত্ব ও রোল আপডেট হয়েছে!",
+                        "🎭 Circle role updated successfully!"
+                    )
+                )
+            }
+        }
+    }
+
+    fun upsertLiveSessionSlide(
+        circleId: String,
+        chapterNo: Int,
+        slideUrl: String?,
+        presenterUserId: String?,
+        title: String? = null
+    ) {
+        launchRemoteSync {
+            supabaseClient.upsertLiveSessionSlideRemote(
+                circleId = circleId,
+                chapterNo = chapterNo,
+                slideUrl = slideUrl,
+                presenterUserId = presenterUserId,
+                title = title
+            ).getOrThrow()
+            syncFromSupabaseNow(silent = true)
+            _state.update { s ->
+                s.copy(
+                    statusBannerMessage = msg(
+                        "✓ লাইভ সেশনের স্লাইড ও উপস্থাপক সংরক্ষিত হয়েছে!",
+                        "✓ Live session slides & presenter saved!"
+                    )
+                )
+            }
+        }
+    }
+
+    fun uploadSessionSlidePdfAndSave(
+        circleId: String,
+        chapterNo: Int,
+        fileName: String,
+        bytes: ByteArray,
+        presenterUserId: String? = null
+    ) {
+        _state.update { s ->
+            s.copy(
+                statusBannerMessage = msg(
+                    "📤 স্লাইড পিডিএফ ($fileName) আপলোড হচ্ছে…",
+                    "📤 Uploading slide PDF ($fileName)…"
+                )
+            )
+        }
+        launchRemoteSync {
+            val clean = fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            val path = "session-slides/$circleId/ch${chapterNo}_${System.currentTimeMillis()}_$clean"
+            val publicUrl = supabaseClient.uploadBytesToSupabaseStorage(
+                bucket = "sparc-books",
+                objectPath = path,
+                bytes = bytes,
+                contentType = "application/pdf"
+            ).getOrThrow()
+            supabaseClient.upsertLiveSessionSlideRemote(
+                circleId = circleId,
+                chapterNo = chapterNo,
+                slideUrl = publicUrl,
+                presenterUserId = presenterUserId,
+                title = null
+            ).getOrThrow()
+            syncFromSupabaseNow(silent = true)
+            _state.update { s ->
+                s.copy(
+                    statusBannerMessage = msg(
+                        "✓ স্লাইড PDF ($fileName) লাইভ সেশনে যুক্ত হয়েছে!",
+                        "✓ Slide PDF ($fileName) uploaded to Live Session!"
+                    )
+                )
+            }
+        }
+    }
+
+    fun postCircleDiscussion(
+        circleId: String,
+        chapterNo: Int,
+        body: String,
+        category: String = "general",
+        pageRef: Int? = null,
+        parentId: String? = null
+    ) {
+        val clean = body.trim()
+        if (clean.length < 2) return
+        launchRemoteSync {
+            supabaseClient.postCircleDiscussionRemote(
+                circleId = circleId,
+                chapterNo = chapterNo,
+                body = clean,
+                category = category,
+                pageRef = pageRef,
+                parentId = parentId
+            ).getOrThrow()
+            syncFromSupabaseNow(silent = true)
+            _state.update { s ->
+                s.copy(
+                    statusBannerMessage = msg(
+                        "💬 আলোচনায় আপনার মতামত যুক্ত হয়েছে!",
+                        "💬 Discussion post published!"
+                    )
+                )
+            }
+        }
+    }
+
+    fun toggleDiscussionAction(postId: String, action: String) {
+        launchRemoteSync {
+            supabaseClient.toggleDiscussionPinOrUpvoteRemote(postId, action).getOrThrow()
+            syncFromSupabaseNow(silent = true)
         }
     }
 

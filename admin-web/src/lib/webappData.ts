@@ -365,6 +365,36 @@ export interface WebQuizDuel {
   createdAt: string;
 }
 
+export interface WebDiscussionPost {
+  id: string;
+  circleId: string;
+  chapterNo: number;
+  parentId: string | null;
+  authorId: string;
+  authorName: string;
+  authorRole: string;
+  category: "general" | "question" | "takeaway" | "announcement";
+  pageRef: number | null;
+  body: string;
+  upvotedBy: string[];
+  isPinned: boolean;
+  createdAt: string;
+}
+
+export interface WebCohortGateStatus {
+  circleId: string | null;
+  currentGroupChapter: number;
+  maxUnlockedChapterNo: number;
+  totalMembers: number;
+  completedMembers: number;
+  percent: number;
+  thresholdPercent: number;
+  gateMet: boolean;
+  isManagerBypass: boolean;
+  completedUserIds: string[];
+  pendingUserIds: string[];
+}
+
 export interface WebWorkspaceSnapshot {
   customization: WebCustomization;
   meProfile: WebProfile;
@@ -372,11 +402,14 @@ export interface WebWorkspaceSnapshot {
   books: WebBook[];
   circles: WebCircle[];
   publicMemberStages: Record<string, Record<string, ProgressStage>>; // circleId -> userId -> stage
+  publicMemberChapterStages: Record<string, Record<number, Record<string, ProgressStage>>>; // circleId -> chapterNo -> userId -> stage
+  peerBuddyByKey: Record<string, string>; // circleId_chapterNo_userId -> buddyUserId
   myProgress: WebProgress[];
   highlights: WebHighlight[];
   polls: WebPoll[];
   debateThreads: WebDebateThread[];
   debateComments: WebDebateComment[];
+  circleDiscussions: WebDiscussionPost[];
   pokes: WebPoke[];
   sessions: WebSession[];
   messages: WebMessage[];
@@ -384,6 +417,106 @@ export interface WebWorkspaceSnapshot {
   bookOrders: WebBookOrder[];
   gamifiedRuns: WebGamifiedRun[];
   quizDuels: WebQuizDuel[];
+}
+
+export function computeCircleChapterGate(
+  circle: WebCircle | null | undefined,
+  book: WebBook | null | undefined,
+  publicMemberChapterStages: Record<string, Record<number, Record<string, ProgressStage>>> | undefined,
+  myProgress: WebProgress[],
+  myRole: string,
+  myUid: string | null
+): WebCohortGateStatus {
+  const roleNorm = myRole.toLowerCase();
+  const isManagerBypass =
+    roleNorm === "admin" ||
+    roleNorm === "supervisor" ||
+    roleNorm === "mentor" ||
+    Boolean(myUid && circle && circle.supervisorId === myUid);
+
+  const totalChapters = Math.max(1, book?.totalChapters || book?.chapters.length || 1);
+
+  if (!circle) {
+    // No circle joined yet: signed-in user unlocks chapter N+1 after submitting chapter N Reading Practice
+    const bookChapterIds = new Set(book?.chapters.map((c) => c.id) ?? []);
+    let highestCompleted = 0;
+    myProgress
+      .filter((p) => !book || bookChapterIds.has(p.chapterId))
+      .forEach((p) => {
+        if (p.status === "Exercises Submitted" || p.status === "Learning Verified") {
+          highestCompleted = Math.max(highestCompleted, p.chapterNo);
+        }
+      });
+    const maxUnlocked = myUid
+      ? isManagerBypass
+        ? totalChapters
+        : Math.min(totalChapters, Math.max(1, highestCompleted + 1))
+      : 1;
+    return {
+      circleId: null,
+      currentGroupChapter: Math.min(totalChapters, Math.max(1, highestCompleted + 1)),
+      maxUnlockedChapterNo: maxUnlocked,
+      totalMembers: myUid ? 1 : 0,
+      completedMembers: highestCompleted > 0 ? 1 : 0,
+      percent: highestCompleted > 0 ? 100 : 0,
+      thresholdPercent: 80,
+      gateMet: true,
+      isManagerBypass,
+      completedUserIds: [],
+      pendingUserIds: [],
+    };
+  }
+
+  const currentGroupChapter = Math.max(1, Math.min(totalChapters, circle.currentGroupChapter || 1));
+  const memberIds =
+    circle.memberIds.length > 0 ? Array.from(new Set(circle.memberIds)) : myUid ? [myUid] : [];
+  const chapterStageMap: Record<string, ProgressStage> = {
+    ...(publicMemberChapterStages?.[circle.id]?.[currentGroupChapter] ?? {}),
+  };
+
+  if (myUid) {
+    const mine = myProgress.find(
+      (p) => p.circleId === circle.id && p.chapterNo === currentGroupChapter
+    );
+    if (mine) {
+      chapterStageMap[myUid] = mine.status;
+    }
+  }
+
+  const completedUserIds: string[] = [];
+  const pendingUserIds: string[] = [];
+  memberIds.forEach((uid) => {
+    const st = chapterStageMap[uid] ?? "Not Started";
+    if (st === "Exercises Submitted" || st === "Learning Verified") {
+      completedUserIds.push(uid);
+    } else {
+      pendingUserIds.push(uid);
+    }
+  });
+
+  const totalMembers = memberIds.length;
+  const completedMembers = completedUserIds.length;
+  const percent = totalMembers > 0 ? Math.round((completedMembers / totalMembers) * 100) : 0;
+  const gateMet = totalMembers > 0 && completedMembers * 100 >= totalMembers * 80;
+
+  const unlockedByCohort = Math.min(
+    totalChapters,
+    gateMet ? currentGroupChapter + 1 : currentGroupChapter
+  );
+
+  return {
+    circleId: circle.id,
+    currentGroupChapter,
+    maxUnlockedChapterNo: isManagerBypass ? totalChapters : unlockedByCohort,
+    totalMembers,
+    completedMembers,
+    percent,
+    thresholdPercent: 80,
+    gateMet,
+    isManagerBypass,
+    completedUserIds,
+    pendingUserIds,
+  };
 }
 
 export const DEFAULT_CUSTOMIZATION: WebCustomization = {
@@ -631,6 +764,15 @@ export function readCachedWebWorkspace(myUid: string): WebWorkspaceSnapshot | nu
     const parsed = JSON.parse(raw) as WebWorkspaceSnapshot;
     return {
       ...parsed,
+      publicMemberChapterStages:
+        parsed.publicMemberChapterStages && typeof parsed.publicMemberChapterStages === "object"
+          ? parsed.publicMemberChapterStages
+          : {},
+      peerBuddyByKey:
+        parsed.peerBuddyByKey && typeof parsed.peerBuddyByKey === "object"
+          ? parsed.peerBuddyByKey
+          : {},
+      circleDiscussions: Array.isArray(parsed.circleDiscussions) ? parsed.circleDiscussions : [],
       gamifiedRuns: Array.isArray(parsed.gamifiedRuns) ? parsed.gamifiedRuns : [],
       quizDuels: Array.isArray(parsed.quizDuels) ? parsed.quizDuels : [],
     };
@@ -750,6 +892,7 @@ interface RawBootstrapTables {
   chapter_poll_votes: Record<string, unknown>[];
   debate_threads: Record<string, unknown>[];
   debate_comments: Record<string, unknown>[];
+  circle_discussions?: Record<string, unknown>[];
   pokes: Record<string, unknown>[];
   online_sessions: Record<string, unknown>[];
   member_messages: Record<string, unknown>[];
@@ -783,8 +926,10 @@ function buildSnapshotFromRawTables(raw: RawBootstrapTables, myUid: string): Web
   }));
 
   const nameById: Record<string, string> = {};
+  const roleById: Record<string, string> = {};
   profiles.forEach((p) => {
     nameById[p.id] = p.name;
+    roleById[p.id] = p.role || p.baseRole || "member";
   });
 
   const meProfile: WebProfile =
@@ -897,12 +1042,35 @@ function buildSnapshotFromRawTables(raw: RawBootstrapTables, myUid: string): Web
     };
   });
 
+  const currentGroupChapterByCircle: Record<string, number> = {};
+  circles.forEach((c) => {
+    currentGroupChapterByCircle[c.id] = c.currentGroupChapter || 1;
+  });
+
   const publicMemberStages: Record<string, Record<string, ProgressStage>> = {};
+  const publicMemberChapterStages: Record<string, Record<number, Record<string, ProgressStage>>> = {};
   raw.group_chapter_progress_public.forEach((r) => {
     const cid = String(r.circle_id ?? "");
     const uid = String(r.user_id ?? "");
+    const chNo = Math.max(1, Number(r.chapter_no ?? 1));
+    const st = parseStage(r.status);
     if (cid && uid) {
-      (publicMemberStages[cid] ??= {})[uid] = parseStage(r.status);
+      ((publicMemberChapterStages[cid] ??= {})[chNo] ??= {})[uid] = st;
+      const targetCh = currentGroupChapterByCircle[cid] ?? 1;
+      if (chNo === targetCh || !(publicMemberStages[cid]?.[uid])) {
+        (publicMemberStages[cid] ??= {})[uid] = st;
+      }
+    }
+  });
+
+  const peerBuddyByKey: Record<string, string> = {};
+  raw.chapter_progress.forEach((cp) => {
+    const cid = String(cp.circle_id ?? "");
+    const uid = String(cp.user_id ?? "");
+    const chNo = Math.max(1, Number(cp.chapter_no ?? 1));
+    const bid = cp.peer_buddy_id ? String(cp.peer_buddy_id) : "";
+    if (cid && uid && bid) {
+      peerBuddyByKey[`${cid}_${chNo}_${uid}`] = bid;
     }
   });
 
@@ -1155,6 +1323,30 @@ function buildSnapshotFromRawTables(raw: RawBootstrapTables, myUid: string): Web
     };
   });
 
+  const circleDiscussions: WebDiscussionPost[] = (raw.circle_discussions ?? []).map((p) => {
+    const uid = String(p.author_id ?? "");
+    const rawCat = String(p.category ?? "general");
+    const category: WebDiscussionPost["category"] =
+      rawCat === "question" || rawCat === "takeaway" || rawCat === "announcement"
+        ? rawCat
+        : "general";
+    return {
+      id: String(p.id ?? ""),
+      circleId: String(p.circle_id ?? ""),
+      chapterNo: Math.max(1, Number(p.chapter_no ?? 1)),
+      parentId: p.parent_id ? String(p.parent_id) : null,
+      authorId: uid,
+      authorName: nameById[uid] ?? "গবেষক",
+      authorRole: roleById[uid] ?? "member",
+      category,
+      pageRef: p.page_ref != null ? Number(p.page_ref) : null,
+      body: String(p.body ?? ""),
+      upvotedBy: asStringArray(p.upvoted_by),
+      isPinned: Boolean(p.is_pinned),
+      createdAt: String(p.created_at ?? ""),
+    };
+  });
+
   return {
     customization,
     meProfile,
@@ -1162,11 +1354,14 @@ function buildSnapshotFromRawTables(raw: RawBootstrapTables, myUid: string): Web
     books,
     circles,
     publicMemberStages,
+    publicMemberChapterStages,
+    peerBuddyByKey,
     myProgress,
     highlights,
     polls,
     debateThreads,
     debateComments,
+    circleDiscussions,
     pokes,
     sessions,
     messages,
@@ -1212,6 +1407,7 @@ export async function loadFullWebWorkspace(myUid: string): Promise<WebWorkspaceS
         chapter_poll_votes: asRows("chapter_poll_votes"),
         debate_threads: asRows("debate_threads"),
         debate_comments: asRows("debate_comments"),
+        circle_discussions: asRows("circle_discussions"),
         pokes: asRows("pokes"),
         online_sessions: asRows("online_sessions"),
         member_messages: asRows("member_messages"),

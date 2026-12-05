@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.GroupAdd
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Timer
@@ -506,8 +507,29 @@ private fun SmartPaperReaderView(
     val lang = LocalAppLanguage.current
     val ui = state.uiCustomization
 
+    val activeCircleForBook = remember(state.circles, state.activeCircleId, book.id, state.currentUser.id) {
+        state.circles.find { it.id == state.activeCircleId && it.bookId == book.id }
+            ?: state.circles.find { it.bookId == book.id && state.currentUser.id in it.memberIds }
+            ?: state.circles.find { it.bookId == book.id }
+    }
+    val cohortGate = remember(activeCircleForBook, book, state.publicMemberChapterStages, state.myChapterProgress, state.currentUser) {
+        SparcDomainEngine.evaluateCohortGate(
+            circle = activeCircleForBook,
+            book = book,
+            publicMemberChapterStages = state.publicMemberChapterStages,
+            myProgress = state.myChapterProgress,
+            user = state.currentUser
+        )
+    }
+    var lockBannerMessage by remember { mutableStateOf<String?>(null) }
+
     var selectedChapterIdx by remember(book.id) { mutableIntStateOf(0) }
-    val safeIdx = selectedChapterIdx.coerceIn(0, (book.chapters.size - 1).coerceAtLeast(0))
+    val rawSafeIdx = selectedChapterIdx.coerceIn(0, (book.chapters.size - 1).coerceAtLeast(0))
+    val safeIdx = if (!cohortGate.isManagerBypass && book.chapters.getOrNull(rawSafeIdx)?.chapterNo ?: 1 > cohortGate.maxUnlockedChapterNo) {
+        book.chapters.indexOfFirst { it.chapterNo <= cohortGate.maxUnlockedChapterNo }.coerceAtLeast(0)
+    } else {
+        rawSafeIdx
+    }
     val chapter = book.chapters.getOrElse(safeIdx) { book.chapters.first() }
 
     var targetDays by remember { mutableIntStateOf(8) }
@@ -557,20 +579,44 @@ private fun SmartPaperReaderView(
                     ) {
                         items(book.chapters.size) { idx ->
                             val ch = book.chapters[idx]
+                            val locked = !cohortGate.isManagerBypass && ch.chapterNo > cohortGate.maxUnlockedChapterNo
                             val active = idx == safeIdx
+                            val lockWarningText = tr(
+                                "🔒 অধ্যায় ${cohortGate.currentGroupChapter}-এ সার্কেলের ${cohortGate.completedMembers}/${cohortGate.totalMembers} জন (${cohortGate.percent}%) রিডিং প্র্যাকটিস শেষ করেছেন। ন্যূনতম ৮০% সম্পন্ন হলে অধ্যায় ${ch.chapterNo} আনলক হবে!",
+                                "🔒 ${cohortGate.completedMembers}/${cohortGate.totalMembers} members (${cohortGate.percent}%) completed Ch ${cohortGate.currentGroupChapter} Reading Practice. Chapter ${ch.chapterNo} unlocks at 80%."
+                            )
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
-                                color = if (active) p.primary else p.card,
+                                color = when {
+                                    active -> p.primary
+                                    locked -> p.cardAlt
+                                    else -> p.card
+                                },
                                 border = BorderStroke(1.dp, if (active) p.primary else p.border),
-                                modifier = Modifier.clickable { selectedChapterIdx = idx }
+                                modifier = Modifier.clickable {
+                                    if (locked) {
+                                        lockBannerMessage = lockWarningText
+                                    } else {
+                                        lockBannerMessage = null
+                                        selectedChapterIdx = idx
+                                    }
+                                }
                             ) {
-                                Text(
-                                    text = tr("অধ্যায় ${ch.chapterNo}", "Ch ${ch.chapterNo}"),
-                                    color = if (active) Color.White else p.text,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    if (locked) {
+                                        Icon(Icons.Default.Lock, contentDescription = null, tint = p.muted, modifier = Modifier.size(12.dp))
+                                    }
+                                    Text(
+                                        text = tr("অধ্যায় ${ch.chapterNo}", "Ch ${ch.chapterNo}"),
+                                        color = if (active) Color.White else if (locked) p.muted else p.text,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
                             }
                         }
                     }
@@ -588,6 +634,25 @@ private fun SmartPaperReaderView(
                             Icon(Icons.Default.GroupAdd, contentDescription = null, tint = p.primarySoftText, modifier = Modifier.size(15.dp))
                             Text(tr("সার্কেল ইনভাইট", "Circle Invite"), color = p.primarySoftText, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                         }
+                    }
+                }
+
+                if (activeCircleForBook != null) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (cohortGate.gateMet) p.primarySoft else p.accentSoft,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = lockBannerMessage ?: tr(
+                                "${if (cohortGate.gateMet) "🔓" else "🔒"} কোহর্ট রিডিং প্র্যাকটিস গেট (অধ্যায় ${cohortGate.currentGroupChapter}): ${cohortGate.completedMembers}/${cohortGate.totalMembers} জন (${cohortGate.percent}% / ৮০% মিনিমাম)",
+                                "${if (cohortGate.gateMet) "🔓" else "🔒"} Cohort Reading Practice Gate (Ch ${cohortGate.currentGroupChapter}): ${cohortGate.completedMembers}/${cohortGate.totalMembers} (${cohortGate.percent}% / 80% min)"
+                            ),
+                            color = if (cohortGate.gateMet && lockBannerMessage == null) p.primarySoftText else p.accentText,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
                     }
                 }
 

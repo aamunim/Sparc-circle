@@ -892,6 +892,98 @@ class SparcDomainEngineTest {
         assertEquals(0, lockedDeck.questions.size)
         assertEquals(1, lockedDeck.flashNotes.size)
     }
+
+    @Test
+    fun `80 percent cohort reading practice gate locks next chapter until 80 pct complete`() {
+        val book = BookItem(
+            id = "b1",
+            title = "CPAR Guide",
+            subtitle = "Research Guide",
+            author = "Kemmis",
+            category = "Research",
+            physicalPriceBdt = 350.0,
+            totalChapters = 3,
+            chapters = listOf(1, 2, 3).map { ch ->
+                ChapterItem(
+                    id = "c$ch",
+                    bookId = "b1",
+                    chapterNo = ch,
+                    title = "Ch $ch",
+                    type = ChapterType.STANDARD,
+                    totalPages = 20,
+                    defaultReadingMinutes = 60,
+                    audioSummaryTitle = "Audio",
+                    audioDurationMinutes = 5,
+                    flashNotes = listOf("Core note"),
+                    sections = emptyList(),
+                    learningOutcomes = emptyList(),
+                    questions = emptyList(),
+                    writingTaskPrompt = ""
+                )
+            }
+        )
+        val circle = StudyCircleGroup(
+            id = "cir1",
+            name = "Alpha Circle",
+            bookId = "b1",
+            bookTitle = "CPAR Guide",
+            minMembersRequired = 5,
+            status = CircleStatus.ACTIVE,
+            memberIds = listOf("u1", "u2", "u3", "u4", "u5"),
+            currentGroupChapter = 1
+        )
+        val member = UserProfile(
+            id = "u1",
+            name = "Member 1",
+            department = "CS",
+            researchInterests = listOf("Action Research"),
+            skills = listOf("Qualitative"),
+            role = UserRole.MEMBER,
+            rating = 4.8,
+            gamificationPoints = 100,
+            referralCode = "SPARC1",
+            bio = ""
+        )
+        val mentor = member.copy(id = "u_mentor", role = UserRole.SUPERVISOR)
+
+        // 3/5 (60%) submitted -> Chapter 2 locked for members
+        val stages60 = mapOf(
+            "cir1" to mapOf(
+                1 to mapOf(
+                    "u1" to ProgressStage.EXERCISES_SUBMITTED,
+                    "u2" to ProgressStage.EXERCISES_SUBMITTED,
+                    "u3" to ProgressStage.LEARNING_VERIFIED,
+                    "u4" to ProgressStage.READING_IN_PROGRESS
+                )
+            )
+        )
+        val gate60 = SparcDomainEngine.evaluateCohortGate(circle, book, stages60, emptyMap(), member)
+        assertFalse(gate60.gateMet)
+        assertEquals(60, gate60.percent)
+        assertEquals(1, gate60.maxUnlockedChapterNo)
+        assertEquals(listOf("u4", "u5"), gate60.pendingUserIds)
+
+        // Mentor still bypasses lock
+        val gateMentor = SparcDomainEngine.evaluateCohortGate(circle, book, stages60, emptyMap(), mentor)
+        assertEquals(3, gateMentor.maxUnlockedChapterNo)
+        assertTrue(gateMentor.isManagerBypass)
+
+        // 4/5 (80%) submitted -> Chapter 2 unlocked!
+        val stages80 = mapOf(
+            "cir1" to mapOf(
+                1 to mapOf(
+                    "u1" to ProgressStage.EXERCISES_SUBMITTED,
+                    "u2" to ProgressStage.EXERCISES_SUBMITTED,
+                    "u3" to ProgressStage.LEARNING_VERIFIED,
+                    "u4" to ProgressStage.EXERCISES_SUBMITTED
+                )
+            )
+        )
+        val gate80 = SparcDomainEngine.evaluateCohortGate(circle, book, stages80, emptyMap(), member)
+        assertTrue(gate80.gateMet)
+        assertEquals(80, gate80.percent)
+        assertEquals(2, gate80.maxUnlockedChapterNo)
+    }
 }
 
 

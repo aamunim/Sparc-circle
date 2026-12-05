@@ -7,6 +7,8 @@ import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -19,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddCircleOutline
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.*
@@ -48,6 +51,7 @@ import org.sparc.studycircle.core.theme.LocalSparcPalette
 import org.sparc.studycircle.core.theme.SparcCrimson
 import org.sparc.studycircle.core.theme.tr
 import org.sparc.studycircle.core.theme.trContent
+import org.sparc.studycircle.ui.circle.CircleDiscussionSection
 import org.sparc.studycircle.ui.components.*
 
 private data class QuestionUiMeta(
@@ -229,12 +233,33 @@ fun AssessmentAndSessionScreen(
             memberIds = listOf(state.currentUser.id)
         )
 
+    val cohortGate = remember(
+        circle,
+        book,
+        state.publicMemberChapterStages,
+        state.myChapterProgress,
+        state.currentUser
+    ) {
+        SparcDomainEngine.evaluateCohortGate(
+            circle = circle,
+            book = book,
+            publicMemberChapterStages = state.publicMemberChapterStages,
+            myProgress = state.myChapterProgress,
+            user = state.currentUser
+        )
+    }
+
     var selectedChIdx by remember(book.id) {
         mutableIntStateOf(
             book.chapters.indexOfFirst { it.chapterNo == circle.currentGroupChapter }.coerceAtLeast(0)
         )
     }
-    val safeChIdx = selectedChIdx.coerceIn(0, (book.chapters.size - 1).coerceAtLeast(0))
+    val rawChIdx = selectedChIdx.coerceIn(0, (book.chapters.size - 1).coerceAtLeast(0))
+    val safeChIdx = if (!cohortGate.isManagerBypass && (book.chapters.getOrNull(rawChIdx)?.chapterNo ?: 1) > cohortGate.maxUnlockedChapterNo) {
+        book.chapters.indexOfFirst { it.chapterNo <= cohortGate.maxUnlockedChapterNo }.coerceAtLeast(0)
+    } else {
+        rawChIdx
+    }
     val chapter = book.chapters[safeChIdx]
     val progress = state.myChapterProgress[chapter.chapterNo]?.takeIf {
         circle.id.isBlank() || it.circleId == circle.id
@@ -271,6 +296,8 @@ fun AssessmentAndSessionScreen(
             0 -> QuizAndCalibrationView(
                 state = state,
                 circle = circle,
+                cohortGate = cohortGate,
+                canManageCircle = canManageCircle,
                 allBooks = state.books,
                 book = book,
                 onSelectBook = { chosen ->
@@ -291,6 +318,9 @@ fun AssessmentAndSessionScreen(
                 onOpenTemplateImport = { showTemplateImportSheet = true }
             )
             1 -> LiveSessionAndClinicView(
+                state = state,
+                circle = circle,
+                activeChapter = chapter,
                 sessions = state.sessions,
                 circleMembers = circle.memberIds.mapNotNull { allUsersById[it] }.ifEmpty { listOf(state.currentUser) + state.directoryMembers.take(4) },
                 canAssignPresenter = canManageCircle,
@@ -364,6 +394,8 @@ private fun formatCountdownRemaining(diffMs: Long, isEn: Boolean): String {
 private fun QuizAndCalibrationView(
     state: SparcAppState,
     circle: StudyCircleGroup,
+    cohortGate: CohortGateStatus,
+    canManageCircle: Boolean,
     allBooks: List<BookItem>,
     book: BookItem,
     onSelectBook: (BookItem) -> Unit,
@@ -378,6 +410,7 @@ private fun QuizAndCalibrationView(
     onOpenTemplateImport: () -> Unit
 ) {
     val p = LocalSparcPalette.current
+    var cohortLockNotice by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val isSubmitted = progress.stage.step >= ProgressStage.EXERCISES_SUBMITTED.step
     var reattemptMode by remember(chapter.id, progress.reattemptUsed) { mutableStateOf(false) }
@@ -550,20 +583,44 @@ private fun QuizAndCalibrationView(
                 ) {
                     items(book.chapters.size) { idx ->
                         val ch = book.chapters[idx]
+                        val locked = !cohortGate.isManagerBypass && ch.chapterNo > cohortGate.maxUnlockedChapterNo
                         val active = idx == selectedChIdx
+                        val lockWarning = tr(
+                            "🔒 অধ্যায় ${cohortGate.currentGroupChapter}-এ সার্কেলের ${cohortGate.completedMembers}/${cohortGate.totalMembers} জন (${cohortGate.percent}%) রিডিং প্র্যাকটিস শেষ করেছেন। ন্যূনতম ৮০% সম্পন্ন হলে অধ্যায় ${ch.chapterNo} আনলক হবে!",
+                            "🔒 ${cohortGate.completedMembers}/${cohortGate.totalMembers} members (${cohortGate.percent}%) finished Ch ${cohortGate.currentGroupChapter} Reading Practice. Ch ${ch.chapterNo} unlocks at 80%."
+                        )
                         Surface(
                             shape = RoundedCornerShape(10.dp),
-                            color = if (active) p.primary else p.card,
+                            color = when {
+                                active -> p.primary
+                                locked -> p.cardAlt
+                                else -> p.card
+                            },
                             border = BorderStroke(1.dp, if (active) p.primary else p.border),
-                            modifier = Modifier.clickable { onSelectChapter(idx) }
+                            modifier = Modifier.clickable {
+                                if (locked) {
+                                    cohortLockNotice = lockWarning
+                                } else {
+                                    cohortLockNotice = null
+                                    onSelectChapter(idx)
+                                }
+                            }
                         ) {
-                            Text(
-                                tr("অধ্যায় ${ch.chapterNo} (${ch.questions.size})", "Ch ${ch.chapterNo} (${ch.questions.size})"),
-                                color = if (active) Color.White else p.text,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                if (locked) {
+                                    Icon(Icons.Default.Lock, contentDescription = null, tint = p.muted, modifier = Modifier.size(12.dp))
+                                }
+                                Text(
+                                    tr("অধ্যায় ${ch.chapterNo} (${ch.questions.size})", "Ch ${ch.chapterNo} (${ch.questions.size})"),
+                                    color = if (active) Color.White else if (locked) p.muted else p.text,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
                     }
                 }
@@ -597,6 +654,59 @@ private fun QuizAndCalibrationView(
                             Icon(Icons.Default.AddCircleOutline, contentDescription = null, tint = p.primarySoftText, modifier = Modifier.size(14.dp))
                             Text(tr("+ প্রশ্ন", "+ Add"), color = p.primarySoftText, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         }
+                    }
+                }
+            }
+        }
+
+        // Cohort 80% Reading Practice Gate Banner
+        if (circle.id.isNotBlank()) {
+            item {
+                SparcScholarlyCard {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            tr(
+                                "📊 কোহর্ট গেট — অধ্যায় ${cohortGate.currentGroupChapter} (${cohortGate.completedMembers}/${cohortGate.totalMembers} জন)",
+                                "📊 Cohort Gate — Ch ${cohortGate.currentGroupChapter} (${cohortGate.completedMembers}/${cohortGate.totalMembers})"
+                            ),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp,
+                            color = p.text
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (cohortGate.gateMet) p.primarySoft else p.accentSoft
+                        ) {
+                            Text(
+                                "${cohortGate.percent}% / ৮০%",
+                                color = if (cohortGate.gateMet) p.primarySoftText else p.accentText,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                    LinearProgressIndicator(
+                        progress = { (cohortGate.percent / 100f).coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(7.dp)
+                            .clip(RoundedCornerShape(50)),
+                        color = if (cohortGate.gateMet) p.primary else p.accent,
+                        trackColor = p.border
+                    )
+                    cohortLockNotice?.let { warn ->
+                        Text(warn, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = p.accentText)
+                    }
+                    if (canManageCircle && !cohortGate.gateMet) {
+                        SparcPrimaryButton(
+                            text = tr("🔓 পরবর্তী অধ্যায় আনলক করুন (মেন্টর ওভাররাইড)", "🔓 Force Unlock Next Chapter (Mentor)"),
+                            onClick = { repository.evaluateCircleChapterProgression(circle.id, forceUnlock = true) }
+                        )
                     }
                 }
             }
@@ -2171,8 +2281,30 @@ private fun TemplateExerciseQuestionCard(
     }
 }
 
+private fun normalizeSlideViewerUrlForAndroid(rawUrl: String): String {
+    val clean = rawUrl.trim()
+    if (clean.isBlank()) return ""
+    val gSlidesMatch = Regex("""https://docs\.google\.com/presentation/d/([a-zA-Z0-9_-]+)""").find(clean)
+    if (gSlidesMatch != null) {
+        return "https://docs.google.com/presentation/d/${gSlidesMatch.groupValues[1]}/embed?start=false&loop=false&delayms=5000"
+    }
+    val gDriveMatch = Regex("""https://drive\.google\.com/file/d/([a-zA-Z0-9_-]+)""").find(clean)
+    if (gDriveMatch != null) {
+        return "https://drive.google.com/file/d/${gDriveMatch.groupValues[1]}/preview"
+    }
+    if (clean.contains(".pdf", ignoreCase = true) || clean.contains("/storage/v1/object/")) {
+        val encoded = Uri.encode(clean)
+        return "https://docs.google.com/gview?embedded=true&url=$encoded"
+    }
+    return clean
+}
+
+@SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun LiveSessionAndClinicView(
+    state: SparcAppState,
+    circle: StudyCircleGroup,
+    activeChapter: ChapterItem,
     sessions: List<OnlineSessionItem>,
     circleMembers: List<UserProfile>,
     canAssignPresenter: Boolean,
@@ -2181,125 +2313,85 @@ private fun LiveSessionAndClinicView(
     onOpenExternal: (String) -> Unit
 ) {
     val p = LocalSparcPalette.current
-    if (sessions.isEmpty()) {
-        val instantSession = OnlineSessionItem(
-            id = "instant-live",
-            circleId = null,
-            chapterNo = 1,
-            title = tr("স্টাডি সার্কেল লাইভ রুম", "Study Circle Live Room"),
-            scheduleLabel = tr("৪০ মিনিট সেশন", "40 Min Session"),
-            presenterName = "",
-            hoursUntilSession = 0,
-            jitsiRoomName = "SPARC_Circle_Live",
-            externalMeetingUrl = "https://meet.jit.si/SPARC_Circle_Live"
-        )
-        Box(modifier = Modifier.fillMaxSize().padding(16.dp)) {
-            SparcScholarlyCard {
-                Text(
-                    tr("🎥 নির্ধারিত কোনো অনলাইন সেশন নেই", "🎥 No Scheduled Online Session Yet"),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = p.text
-                )
-                Text(
-                    tr(
-                        "সার্কেলের ৮০% সদস্য অনুশীলনী সম্পন্ন করলে স্বয়ংক্রিয়ভাবে সেশন ঘোষিত হবে, অথবা এখনই ইনস্ট্যান্ট লাইভ রুমে যুক্ত হতে পারেন।",
-                        "A group session is announced automatically at 80% completion, or you can open an instant live room now."
-                    ),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = p.muted
-                )
-                SparcPrimaryButton(
-                    text = tr("📹 ইনস্ট্যান্ট Jitsi লাইভ রুমে জয়েন করুন", "📹 Join Instant Jitsi Live Room"),
-                    onClick = { onJoinJitsi(instantSession) }
+    val context = LocalContext.current
+
+    val circleSessions = remember(sessions, circle.id) {
+        sessions.filter { it.circleId == circle.id }
+    }
+    val matchedSession = remember(circleSessions, activeChapter.chapterNo) {
+        circleSessions.firstOrNull { (it.chapterNo ?: 1) == activeChapter.chapterNo }
+            ?: circleSessions.firstOrNull()
+    }
+    val fallbackPresenterName = circleMembers.firstOrNull { it.id == circle.circleLeadId }?.name
+        ?: state.currentUser.name
+    val mainSession = matchedSession ?: OnlineSessionItem(
+        id = "live-${circle.id.take(8)}-ch${activeChapter.chapterNo}",
+        circleId = circle.id.ifBlank { null },
+        chapterNo = activeChapter.chapterNo,
+        title = "${circle.name} — অধ্যায় ${activeChapter.chapterNo} লাইভ সেশন",
+        scheduleLabel = circle.sessionScheduleLabel,
+        presenterUserId = circle.circleLeadId ?: state.currentUser.id,
+        presenterName = fallbackPresenterName,
+        hoursUntilSession = 0,
+        slideUploaded = false,
+        slideFileName = null,
+        slideUrl = "",
+        jitsiRoomName = "SPARC_${circle.id.ifBlank { "Cohort" }.take(8)}",
+        externalMeetingUrl = circle.defaultMeetingUrl
+    )
+    val clinicSession = sessions.lastOrNull() ?: mainSession
+
+    var slideUrlInput by remember(activeChapter.chapterNo, mainSession.slideUrl) {
+        mutableStateOf("")
+    }
+    var showSlideViewerDialog by remember { mutableStateOf(false) }
+
+    val slidePdfPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null && circle.id.isNotBlank()) {
+            val fileName = runCatching {
+                context.contentResolver.query(uri, null, null, null, null)?.use { c ->
+                    val idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                    if (c.moveToFirst() && idx >= 0) c.getString(idx) else null
+                }
+            }.getOrNull() ?: "Slide_Ch${activeChapter.chapterNo}.pdf"
+            val bytes = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            }.getOrNull()
+            if (bytes != null && bytes.isNotEmpty()) {
+                repository.uploadSessionSlidePdfAndSave(
+                    circleId = circle.id,
+                    chapterNo = activeChapter.chapterNo,
+                    fileName = fileName,
+                    bytes = bytes,
+                    presenterUserId = mainSession.presenterUserId
                 )
             }
         }
-        return
     }
-    val mainSession = sessions.first()
-    val clinicSession = sessions.last()
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        // 1. Live Video Room Card
         item {
             SparcScholarlyCard {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        tr("অনলাইন সেশন (পর্ব ১/২ • ৪০ মি.)", "Online Session (Part 1/2 • 40 Min)"),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = p.text
-                    )
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = p.primarySoft,
-                        modifier = Modifier.clickable {
-                            repository.uploadSessionSlide(mainSession.id, "CPAR_Ch1_Slides.pdf")
-                        }
-                    ) {
-                        Text(
-                            text = if (mainSession.slideUploaded) tr("✓ স্লাইড যাচাইকৃত", "✓ Slides Verified") else tr("+ স্লাইড আপলোড", "+ Upload Slides"),
-                            color = p.primarySoftText,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
-                    }
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = p.primarySoft,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = "🎤 ${tr("অধ্যায়ের উপস্থাপক (Chapter Presenter)", "Chapter Presenter")}: ${trContent(mainSession.presenterName)}",
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 12.5.sp,
-                            color = p.primarySoftText
-                        )
-                        if (canAssignPresenter && circleMembers.isNotEmpty()) {
-                            Text(
-                                tr("সার্কেল লিড / মেন্টর কন্ট্রোল — পরবর্তী উপস্থাপক নির্বাচন করুন:", "Circle Lead / Mentor — Rotate Presenter:"),
-                                fontSize = 11.sp,
-                                color = p.primarySoftText.copy(alpha = 0.85f)
-                            )
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                items(circleMembers.size) { idx ->
-                                    val member = circleMembers[idx]
-                                    val isCurrent = mainSession.presenterUserId == member.id ||
-                                        mainSession.presenterName == member.name
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = if (isCurrent) p.primary else p.card,
-                                        modifier = Modifier.clickable {
-                                            repository.assignSessionPresenter(mainSession.id, member)
-                                        }
-                                    ) {
-                                        Text(
-                                            text = if (isCurrent) "🎤 ${trContent(member.name).split(" ").first()}" else trContent(member.name).split(" ").first(),
-                                            color = if (isCurrent) Color.White else p.text,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
+                Text(
+                    tr(
+                        "🎥 লাইভ ভিডিও আলোচনা রুম (অধ্যায় ${activeChapter.chapterNo})",
+                        "🎥 Live Video Room (Ch ${activeChapter.chapterNo})"
+                    ),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = p.text
+                )
+                Text(
+                    "${circle.sessionScheduleLabel} • ${mainSession.title}",
+                    fontSize = 12.sp,
+                    color = p.muted
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(
                         onClick = { onJoinJitsi(mainSession) },
@@ -2307,7 +2399,7 @@ private fun LiveSessionAndClinicView(
                         colors = ButtonDefaults.buttonColors(containerColor = p.primary),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text("Join Jitsi Video", fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                        Text(tr("Jitsi রুমে জয়েন", "Join Jitsi Video"), fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
                     }
                     Surface(
                         shape = RoundedCornerShape(12.dp),
@@ -2324,6 +2416,201 @@ private fun LiveSessionAndClinicView(
             }
         }
 
+        // 2. Always-Available Live Session Slide Studio & Viewer
+        item {
+            SparcScholarlyCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            tr(
+                                "📊 লাইভ সেশন স্লাইড স্টুডিও ও ভিউয়ার",
+                                "📊 Live Session Slide Studio & Viewer"
+                            ),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = p.text
+                        )
+                        Text(
+                            tr(
+                                "🎤 উপস্থাপক: ${trContent(mainSession.presenterName)}",
+                                "🎤 Presenter: ${trContent(mainSession.presenterName)}"
+                            ),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = p.primary
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (mainSession.slideUrl.isNotBlank()) p.primarySoft else p.accentSoft
+                    ) {
+                        Text(
+                            text = if (mainSession.slideUrl.isNotBlank()) tr("✓ স্লাইড প্রস্তুত", "✓ Slide Ready") else tr("স্লাইড বাকি", "No Slide Yet"),
+                            color = if (mainSession.slideUrl.isNotBlank()) p.primarySoftText else p.accentText,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+
+                if (mainSession.slideUrl.isNotBlank()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { showSlideViewerDialog = true },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = p.primary),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                tr("📺 স্লাইড দেখুন", "📺 View Slides"),
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = p.cardAlt,
+                            border = BorderStroke(1.dp, p.border),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { onOpenExternal(mainSession.slideUrl) }
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 10.dp)) {
+                                Text(
+                                    tr("ব্রাউজারে খুলুন ↗", "Open Browser ↗"),
+                                    color = p.text,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Upload PDF or Paste Link (for managers, assigned presenter, or any circle member when unassigned)
+                val canUploadSlide = circle.id.isNotBlank() && (
+                    canAssignPresenter ||
+                        mainSession.presenterUserId == null ||
+                        mainSession.presenterUserId == state.currentUser.id
+                    )
+                if (canUploadSlide) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = p.cardAlt,
+                        border = BorderStroke(1.dp, p.border),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedTextField(
+                                    value = slideUrlInput,
+                                    onValueChange = { slideUrlInput = it },
+                                    placeholder = {
+                                        Text(tr("Google Slides / Canva / PDF লিংক...", "Slides / PDF link..."), fontSize = 12.sp)
+                                    },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Button(
+                                    onClick = {
+                                        if (slideUrlInput.isNotBlank()) {
+                                            repository.upsertLiveSessionSlide(
+                                                circleId = circle.id,
+                                                chapterNo = activeChapter.chapterNo,
+                                                slideUrl = slideUrlInput.trim(),
+                                                presenterUserId = mainSession.presenterUserId
+                                            )
+                                            slideUrlInput = ""
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = p.primary)
+                                ) {
+                                    Text(tr("সেভ", "Save"), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+
+                            SparcPrimaryButton(
+                                text = tr("📤 ডিভাইস থেকে Slide PDF আপলোড করুন", "📤 Upload Slide PDF from Device"),
+                                onClick = { slidePdfPicker.launch(arrayOf("application/pdf")) }
+                            )
+                        }
+                    }
+                }
+
+                // Rotate Chapter Presenter
+                if (canAssignPresenter && circleMembers.isNotEmpty() && circle.id.isNotBlank()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            tr(
+                                "সার্কেল লিড / মেন্টর কন্ট্রোল — অধ্যায় ${activeChapter.chapterNo}-এর উপস্থাপক নির্বাচন করুন:",
+                                "Manager Control — Assign Ch ${activeChapter.chapterNo} Presenter:"
+                            ),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = p.muted
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(circleMembers.size) { idx ->
+                                val member = circleMembers[idx]
+                                val isCurrent = mainSession.presenterUserId == member.id ||
+                                    mainSession.presenterName == member.name
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (isCurrent) p.primary else p.cardAlt,
+                                    border = BorderStroke(1.dp, p.border),
+                                    modifier = Modifier.clickable {
+                                        repository.upsertLiveSessionSlide(
+                                            circleId = circle.id,
+                                            chapterNo = activeChapter.chapterNo,
+                                            slideUrl = null,
+                                            presenterUserId = member.id,
+                                            title = null
+                                        )
+                                    }
+                                ) {
+                                    Text(
+                                        text = if (isCurrent) "🎤 ${trContent(member.name).split(" ").first()}" else trContent(member.name).split(" ").first(),
+                                        color = if (isCurrent) Color.White else p.text,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Real-Time Group Discussion right inside Live Session Tab
+        if (circle.id.isNotBlank()) {
+            item {
+                CircleDiscussionSection(
+                    circle = circle,
+                    chapterNo = activeChapter.chapterNo,
+                    myUid = state.currentUser.id,
+                    canManage = canAssignPresenter,
+                    presenterUserId = mainSession.presenterUserId,
+                    discussions = state.circleDiscussions,
+                    repository = repository
+                )
+            }
+        }
+
+        // 4. Monthly Live Research Clinic
         item {
             SparcScholarlyCard {
                 Text(tr("মাসিক লাইভ রিসার্চ ক্লিনিক", "Monthly Live Research Clinic"), style = MaterialTheme.typography.titleMedium, color = p.text)
@@ -2339,6 +2626,61 @@ private fun LiveSessionAndClinicView(
                     text = tr("ক্লিনিকে জয়েন / প্রশ্ন জমা দিন", "Join Clinic / Submit Question"),
                     onClick = { onJoinJitsi(clinicSession) }
                 )
+            }
+        }
+    }
+
+    if (showSlideViewerDialog && mainSession.slideUrl.isNotBlank()) {
+        val viewerUrl = normalizeSlideViewerUrlForAndroid(mainSession.slideUrl)
+        Dialog(
+            onDismissRequest = { showSlideViewerDialog = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(10.dp),
+                shape = RoundedCornerShape(16.dp),
+                color = p.card
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            tr("📊 সেশন স্লাইড (অধ্যায় ${activeChapter.chapterNo})", "📊 Session Slides (Ch ${activeChapter.chapterNo})"),
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 14.sp,
+                            color = p.text,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(onClick = { onOpenExternal(mainSession.slideUrl) }) {
+                                Text(tr("বাইরে খুলুন ↗", "External ↗"), fontWeight = FontWeight.Bold)
+                            }
+                            TextButton(onClick = { showSlideViewerDialog = false }) {
+                                Text(tr("বন্ধ ✕", "Close ✕"), fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                    AndroidView(
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        factory = { ctx ->
+                            WebView(ctx).apply {
+                                settings.javaScriptEnabled = true
+                                settings.domStorageEnabled = true
+                                settings.builtInZoomControls = true
+                                settings.displayZoomControls = false
+                                webViewClient = WebViewClient()
+                                loadUrl(viewerUrl)
+                            }
+                        }
+                    )
+                }
             }
         }
     }
