@@ -43,21 +43,24 @@ import java.io.FileOutputStream
 fun ResearchAndWalletScreen(
     state: SparcAppState,
     repository: SparcRepository,
-    initialSubTab: Int = 0
+    initialSubTab: Int = 0,
+    hideTopPills: Boolean = false
 ) {
     var subTab by remember(initialSubTab) { mutableIntStateOf(initialSubTab) }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
-            SparcSegmentedPills(
-                options = listOf(
-                    tr("ড্রাফট ও পাবলিশ", "Draft & Publish"),
-                    tr("ক্রেডিট ওয়ালেট", "Credit Wallet"),
-                    tr("পডিয়াম ও সার্টিফিকেট", "Podium & Cert")
-                ),
-                selectedIndex = subTab,
-                onSelect = { subTab = it }
-            )
+        if (!hideTopPills) {
+            Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                SparcSegmentedPills(
+                    options = listOf(
+                        tr("ড্রাফট ও পাবলিশ", "Draft & Publish"),
+                        tr("ক্রেডিট ওয়ালেট", "Credit Wallet"),
+                        tr("পডিয়াম ও সার্টিফিকেট", "Podium & Cert")
+                    ),
+                    selectedIndex = subTab,
+                    onSelect = { subTab = it }
+                )
+            }
         }
 
         when (subTab) {

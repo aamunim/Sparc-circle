@@ -241,6 +241,13 @@ class SparcDomainEngineTest {
         repo.setVisualTheme(SparcVisualTheme.OCEAN_HERO)
         assertEquals(SparcVisualTheme.OCEAN_HERO, repo.state.value.visualTheme)
         assertEquals(SparcVisualTheme.OCEAN_HERO, persisted)
+
+        repo.setVisualTheme(SparcVisualTheme.CALM_STUDIO)
+        assertEquals(SparcVisualTheme.CALM_STUDIO, repo.state.value.visualTheme)
+        assertEquals(SparcVisualTheme.CALM_STUDIO, persisted)
+
+        repo.setThemeMode("DARK")
+        assertEquals("DARK", repo.state.value.uiCustomization.themeMode)
     }
 
     @Test
@@ -449,11 +456,18 @@ class SparcDomainEngineTest {
     }
 
     @Test
-    fun `exercise template parser, bulk repository import, human evaluation flow, and v3_7 tab labels work end to end`() {
-        assertEquals("পাঠ ও অনুশীলন", org.sparc.studycircle.ui.MainTab.ASSESSMENT.label("bn"))
-        assertEquals("Read & Practice", org.sparc.studycircle.ui.MainTab.ASSESSMENT.label("en"))
-        assertEquals("পাবলিশ", org.sparc.studycircle.ui.MainTab.RESEARCH.label("bn"))
-        assertEquals("Publish", org.sparc.studycircle.ui.MainTab.RESEARCH.label("en"))
+    fun `exercise template parser, bulk repository import, human evaluation flow, and v5_0 tab labels work end to end`() {
+        assertEquals("আজ", org.sparc.studycircle.ui.MainTab.TODAY.label("bn"))
+        assertEquals("Today", org.sparc.studycircle.ui.MainTab.TODAY.label("en"))
+        assertEquals("পড়ুন", org.sparc.studycircle.ui.MainTab.READ.label("bn"))
+        assertEquals("Read", org.sparc.studycircle.ui.MainTab.READ.label("en"))
+        assertEquals("সার্কেল", org.sparc.studycircle.ui.MainTab.CIRCLE.label("bn"))
+        assertEquals("Circle", org.sparc.studycircle.ui.MainTab.CIRCLE.label("en"))
+        assertEquals("অনুশীলন", org.sparc.studycircle.ui.MainTab.PRACTICE.label("bn"))
+        assertEquals("Practice", org.sparc.studycircle.ui.MainTab.PRACTICE.label("en"))
+        assertEquals("আমি", org.sparc.studycircle.ui.MainTab.ME.label("bn"))
+        assertEquals("Me", org.sparc.studycircle.ui.MainTab.ME.label("en"))
+        assertEquals(org.sparc.studycircle.ui.MainTab.TODAY, org.sparc.studycircle.ui.MainTab.fromSaved(null))
 
         val sampleBn = ExerciseTemplateParser.generateSampleTemplate("bn")
         val parsed = ExerciseTemplateParser.parse(sampleBn).getOrThrow()
@@ -474,6 +488,7 @@ class SparcDomainEngineTest {
             supabaseClient = org.sparc.studycircle.core.data.SupabaseRestClient("", ""),
             useSeedFixtures = true
         )
+        assertEquals("en", repo.state.value.appLanguage)
         val book = repo.state.value.books.first()
         val importRes = repo.importExerciseTemplate(
             bookId = book.id,
@@ -488,7 +503,7 @@ class SparcDomainEngineTest {
 
         val longDraft = (1..25).joinToString(" ") { "একাডেমিক" }
         repo.submitWritingForHumanEvaluation(ch4, longDraft)
-        assertTrue(repo.state.value.statusBannerMessage?.contains("Evaluate") == true)
+        assertTrue(repo.state.value.statusBannerMessage?.contains("evaluat", ignoreCase = true) == true)
     }
 
     @Test

@@ -48,6 +48,7 @@ import org.sparc.studycircle.core.theme.SparcCrimson
 import org.sparc.studycircle.core.theme.tr
 import org.sparc.studycircle.core.theme.trContent
 import org.sparc.studycircle.ui.components.SparcAvatarCircle
+import org.sparc.studycircle.ui.components.SparcThemeModeSelector
 import org.sparc.studycircle.ui.components.applyLauncherIconPreset
 import kotlin.math.roundToInt
 
@@ -289,6 +290,7 @@ fun SparcSettingsScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         val themeOptions = listOf(
+                            Triple(SparcVisualTheme.CALM_STUDIO, "Calm", listOf(Color(0xFF0F5132), Color(0xFFD97706))),
                             Triple(SparcVisualTheme.COBALT_SAAS, "Cobalt", listOf(Color(0xFF2563EB), Color(0xFF1D4ED8))),
                             Triple(SparcVisualTheme.MIDNIGHT_GLASS, "Midnight", listOf(Color(0xFF0F172A), Color(0xFF10B981))),
                             Triple(SparcVisualTheme.OCEAN_HERO, "Ocean", listOf(Color(0xFF0D9488), Color(0xFF0284C7)))
@@ -296,9 +298,10 @@ fun SparcSettingsScreen(
                         themeOptions.forEach { (t, shortTitle, grad) ->
                             val selected = state.visualTheme == t
                             val sub = when (t) {
-                                SparcVisualTheme.COBALT_SAAS -> tr("ক্লিন লাইট", "Clean Light")
-                                SparcVisualTheme.MIDNIGHT_GLASS -> tr("ডার্ক গ্লাস", "Dark Glass")
-                                SparcVisualTheme.OCEAN_HERO -> tr("টিল হিরো", "Teal Hero")
+                                SparcVisualTheme.CALM_STUDIO -> tr("শান্ত স্টুডিও", "Calm")
+                                SparcVisualTheme.COBALT_SAAS -> tr("ক্লিন লাইট", "Light")
+                                SparcVisualTheme.MIDNIGHT_GLASS -> tr("ডার্ক গ্লাস", "Dark")
+                                SparcVisualTheme.OCEAN_HERO -> tr("টিল হিরো", "Teal")
                             }
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
@@ -334,18 +337,34 @@ fun SparcSettingsScreen(
                                     Text(
                                         text = shortTitle,
                                         fontWeight = FontWeight.ExtraBold,
-                                        fontSize = 12.sp,
+                                        fontSize = 11.5.sp,
+                                        maxLines = 1,
                                         color = if (selected) p.primarySoftText else p.text
                                     )
                                     Text(
                                         text = sub,
-                                        fontSize = 10.5.sp,
+                                        fontSize = 10.sp,
                                         color = p.muted,
                                         maxLines = 1
                                     )
                                 }
                             }
                         }
+                    }
+
+                    HorizontalDivider(color = p.border.copy(alpha = 0.6f))
+
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = tr("ডার্ক / লাইট মোড", "Appearance / Dark Mode"),
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = p.text
+                        )
+                        SparcThemeModeSelector(
+                            currentMode = ui.themeMode,
+                            onSelectMode = { repository.setThemeMode(it) }
+                        )
                     }
 
                     HorizontalDivider(color = p.border.copy(alpha = 0.6f))
@@ -592,11 +611,11 @@ fun SparcSettingsScreen(
             // ================================================================
             item {
                 val tabChoices = listOf(
+                    "TODAY" to tr("আজ", "Today"),
+                    "READ" to tr("পড়ুন", "Read"),
                     "CIRCLE" to tr("সার্কেল", "Circle"),
-                    "LIBRARY" to tr("লাইব্রেরি", "Library"),
-                    "ASSESSMENT" to tr("পাঠ ও অনুশীলন", "Practice"),
-                    "RESEARCH" to tr("পাবলিশ", "Publish"),
-                    "DIRECTORY" to tr("ডিরেক্টরি", "Directory")
+                    "PRACTICE" to tr("অনুশীলন", "Practice"),
+                    "ME" to tr("আমি", "Me")
                 )
                 SettingsSectionCard(
                     eyebrow = tr("ওয়ার্কস্পেস ও নোটিফিকেশন", "WORKSPACE & ALERTS"),

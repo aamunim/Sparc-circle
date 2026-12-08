@@ -7,8 +7,10 @@ import {
   Copy,
   MessageSquare,
   Plus,
+  Settings,
   Share2,
   Star,
+  Unlock,
   Users,
   Vote,
 } from "lucide-react";
@@ -16,6 +18,7 @@ import { friendlyError, server, shortDate } from "@/lib/server";
 import {
   PROGRESS_STAGES,
   computeCircleChapterGate,
+  type AppLang,
   type ProgressStage,
   type WebBook,
   type WebCircle,
@@ -28,10 +31,20 @@ import {
   type WebProgress,
   type WebSession,
 } from "@/lib/webappData";
-import { Btn, Card, Empty, Pill, inputCls } from "@/components/ui";
+import {
+  Btn,
+  Card,
+  Drawer,
+  Empty,
+  Pill,
+  SectionCard,
+  SegmentedPills,
+  inputCls,
+} from "@/components/ui";
 import CircleDiscussionPanel from "./CircleDiscussionPanel";
 
 interface Props {
+  lang?: AppLang;
   myUid: string;
   myRole: string;
   profiles: WebProfile[];
@@ -60,6 +73,7 @@ const POKE_PRESETS = [
 ];
 
 export default function WebCircleHub({
+  lang = "en",
   myUid,
   myRole,
   profiles,
@@ -80,6 +94,9 @@ export default function WebCircleHub({
   notify,
   onRefresh,
 }: Props) {
+  const isBn = lang === "bn";
+  const [circleSegment, setCircleSegment] = useState<"discussion" | "peers" | "polls">("discussion");
+  const [manageOpen, setManageOpen] = useState(false);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [showJoinModal, setShowJoinModal] = useState(false);
 
@@ -440,208 +457,209 @@ export default function WebCircleHub({
   };
 
   return (
-    <div className="space-y-5">
-      {/* Top Circle Selector & Action Header */}
-      <Card className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <Users className="w-5 h-5 text-[#0F5132]" />
+    <div className="max-w-4xl mx-auto space-y-5">
+      {/* Top Circle Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+          <Users className="w-5 h-5 text-brand shrink-0" />
           <select
             value={activeCircle?.id ?? ""}
             onChange={(e) => onSelectCircleId(e.target.value)}
-            className={`${inputCls} w-auto min-w-[230px] font-bold`}
+            className={`${inputCls} w-auto min-w-[210px] font-semibold`}
           >
             {circles.map((c) => (
               <option key={c.id} value={c.id}>
-                {c.memberIds.includes(myUid) ? "🟢 " : "⚪ "}
                 {c.name} ({c.memberIds.length}/{c.maxMembers})
               </option>
             ))}
           </select>
           {activeCircle && (
-            <Pill tone={activeCircle.status === "active" ? "emerald" : "amber"}>
-              {activeCircle.status === "active" ? "সক্রিয় কোহর্ট" : "গঠনমূলক পর্যায়"}
-            </Pill>
+            <span className="text-xs text-muted hidden sm:inline">
+              {activeCircle.bookTitle} · {activeCircle.scheduleLabel}
+            </span>
           )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <Btn variant="ghost" onClick={() => setShowJoinModal(true)}>
-            🔑 অন্য সার্কেলে যোগ দিন
+            {isBn ? "যোগ দিন" : "Join"}
           </Btn>
-          <Btn onClick={() => setShowCreateModal(true)}>
-            <Plus className="w-4 h-4 mr-1" /> নতুন সার্কেল খুলুন
+          <Btn variant="soft" onClick={() => setShowCreateModal(true)}>
+            <Plus className="w-4 h-4" /> {isBn ? "নতুন সার্কেল" : "New Circle"}
           </Btn>
+          {activeCircle && (canManageRoles || isAdminOrMentor) && (
+            <Btn variant="ghost" onClick={() => setManageOpen(true)}>
+              <Settings className="w-4 h-4" /> {isBn ? "ম্যানেজ" : "Manage"}
+            </Btn>
+          )}
         </div>
-      </Card>
+      </div>
 
       {!activeCircle ? (
-        <Empty>এখনো কোনো স্টাডি সার্কেল তৈরি হয়নি। উপরের বাটন থেকে প্রথম সার্কেলটি খুলুন!</Empty>
+        <SectionCard>
+          <Empty>
+            {isBn
+              ? "এখনো কোনো স্টাডি সার্কেল তৈরি হয়নি। উপরের বাটন থেকে প্রথম সার্কেলটি খুলুন!"
+              : "No study circles yet. Create your first circle using the button above!"}
+          </Empty>
+        </SectionCard>
       ) : (
         <>
-          {/* Circle Hero + 6-Stage Stepper */}
-          <Card className="space-y-4">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div className="space-y-1">
-                <h2 className="text-lg font-bold text-slate-900">{activeCircle.name}</h2>
-                <p className="text-xs text-slate-600">
-                  📖 বই: <strong>{activeCircle.bookTitle}</strong> • বর্তমান দলগত অধ্যায়:{" "}
-                  <strong>অধ্যায় {activeCircle.currentGroupChapter}</strong> • সময়সূচি:{" "}
-                  <strong>{activeCircle.scheduleLabel}</strong>
-                </p>
-                <p className="text-xs text-slate-500">
-                  🎓 মেন্টর:{" "}
-                  <strong>
-                    {activeCircle.supervisorId
-                      ? profileMap[activeCircle.supervisorId]?.name ?? "নির্ধারিত মেন্টর"
-                      : "অ্যাডমিন শীঘ্রই নির্ধারণ করবেন"}
-                  </strong>{" "}
-                  • ⭐ সার্কেল লিড:{" "}
-                  <strong>
-                    {activeCircle.circleLeadId
-                      ? profileMap[activeCircle.circleLeadId]?.name ?? "নির্বাচিত লিড"
-                      : "ভোটের মাধ্যমে নির্বাচন করুন"}
-                  </strong>
+          {/* Single Slim 80% Cohort Gate Card */}
+          <SectionCard>
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+              <div>
+                <h2 className="text-sm font-semibold text-ink">
+                  {isBn ? "অধ্যায়" : "Chapter"} {cohortGate.currentGroupChapter} —{" "}
+                  {isBn ? "সার্কেল অগ্রগতি" : "Circle Progress"} {cohortGate.percent}%
+                </h2>
+                <p className="text-xs text-muted mt-0.5">
+                  {cohortGate.gateMet
+                    ? isBn
+                      ? "লক্ষ্য পূর্ণ — পরবর্তী অধ্যায় সবার জন্য উন্মুক্ত"
+                      : "Goal met — next chapter is unlocked for everyone"
+                    : isBn
+                    ? `পরের অধ্যায় খুলবে ৮০% হলে (${cohortGate.completedMembers}/${cohortGate.totalMembers} জন সম্পন্ন)`
+                    : `Next chapter unlocks at 80% (${cohortGate.completedMembers}/${cohortGate.totalMembers} completed)`}
                 </p>
               </div>
-
-              <div className="flex flex-wrap gap-2">
+              <div className="flex items-center gap-2">
                 {!activeCircle.memberIds.includes(myUid) && (
                   <Btn onClick={() => handleJoinCircle(activeCircle.id)} busy={joining}>
-                    এই সার্কেলে যোগ দিন
+                    {isBn ? "সার্কেলে যোগ দিন" : "Join Circle"}
                   </Btn>
                 )}
-                <Btn variant="amber" onClick={copyInviteMessage}>
-                  <Share2 className="w-3.5 h-3.5 mr-1.5" /> বন্ধুদের আমন্ত্রণ লিংক কপি
-                </Btn>
+                <Pill tone={cohortGate.gateMet ? "emerald" : "amber"}>
+                  {cohortGate.percent}% / {cohortGate.thresholdPercent}%
+                </Pill>
               </div>
             </div>
 
-            {/* 6-Stage Cohort Stepper */}
-            <div className="pt-3 border-t border-slate-100">
-              <p className="text-xs font-bold text-slate-700 mb-2.5">
-                📊 আপনার বর্তমান অধ্যায় অগ্রগতি (অধ্যায় {activeCircle.currentGroupChapter}):{" "}
-                <span className="text-[#0F5132]">{currentStage}</span>
-              </p>
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
-                {PROGRESS_STAGES.map((st) => {
-                  const done = st.step <= currentStep;
-                  const isNow = st.step === currentStep;
-                  return (
-                    <div
-                      key={st.key}
-                      className={`p-2.5 rounded-xl border text-xs transition ${
-                        isNow
-                          ? "bg-[#0F5132] text-white border-[#0F5132] font-bold shadow-xs"
-                          : done
-                          ? "bg-emerald-50 text-emerald-950 border-emerald-200 font-semibold"
-                          : "bg-slate-50 text-slate-400 border-slate-200"
-                      }`}
-                    >
-                      <div className="flex items-center justify-between text-[11px] opacity-80">
-                        <span>ধাপ {st.step}</span>
-                        {done && <CheckCircle2 className="w-3.5 h-3.5" />}
-                      </div>
-                      <p className="mt-1 leading-tight">{st.bn}</p>
-                    </div>
-                  );
-                })}
-              </div>
+            <div className="relative h-2 w-full rounded-full bg-surface-2 overflow-hidden">
+              <div
+                className={`h-full rounded-full transition-all duration-500 ${
+                  cohortGate.gateMet ? "bg-brand" : "bg-gold"
+                }`}
+                style={{ width: `${Math.min(100, Math.max(4, cohortGate.percent))}%` }}
+              />
+              <div
+                className="absolute top-0 bottom-0 w-0.5 bg-ink/40"
+                style={{ left: "80%" }}
+                title="80% target"
+              />
             </div>
+          </SectionCard>
 
-            {/* 80% Cohort Reading Practice Gate */}
-            <div className="pt-3 border-t border-slate-100 space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <p className="text-xs font-bold text-slate-900">
-                    📊 ৮০% কোহর্ট রিডিং প্র্যাকটিস গেট (অধ্যায় {cohortGate.currentGroupChapter})
-                  </p>
-                  <p className="text-[11px] text-slate-500">
-                    সার্কেলের কমপক্ষে ৮০% সদস্য অধ্যায় {cohortGate.currentGroupChapter}-এর অনুশীলনী জমা দিলে পরবর্তী অধ্যায় সবার জন্য আনলক হবে।
-                  </p>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Pill tone={cohortGate.gateMet ? "emerald" : "amber"}>
-                    {cohortGate.completedMembers}/{cohortGate.totalMembers} জন সম্পন্ন • {cohortGate.percent}% / ৮০%
-                  </Pill>
-                  {(canManageRoles || isAdminOrMentor) && !cohortGate.gateMet && (
-                    <Btn
-                      variant="ghost"
-                      busy={busyAction === "force-unlock"}
-                      onClick={unlockCohortChapter}
-                    >
-                      🔓 মেন্টর ওভাররাইড আনলক
-                    </Btn>
-                  )}
-                </div>
-              </div>
+          {/* 3-Option Segmented Control — renders ONLY ONE focused view */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <SegmentedPills
+              value={circleSegment}
+              onChange={setCircleSegment}
+              options={[
+                { key: "discussion", label: isBn ? "আলোচনা" : "Discussion" },
+                {
+                  key: "peers",
+                  label: isBn
+                    ? `সহপাঠী (${activeCircle.memberIds.length})`
+                    : `Peers (${activeCircle.memberIds.length})`,
+                },
+                { key: "polls", label: isBn ? "পোল ও ডিবেট" : "Polls & Debate" },
+              ]}
+            />
+            <Btn variant="ghost" onClick={copyInviteMessage}>
+              <Share2 className="w-3.5 h-3.5" /> {isBn ? "আমন্ত্রণ লিংক" : "Invite"}
+            </Btn>
+          </div>
 
-              <div className="relative h-3 w-full rounded-full bg-slate-100 overflow-hidden border border-slate-200">
-                <div
-                  className={`h-full transition-all duration-500 ${
-                    cohortGate.gateMet ? "bg-emerald-600" : "bg-amber-500"
-                  }`}
-                  style={{ width: `${Math.min(100, Math.max(4, cohortGate.percent))}%` }}
-                />
-                <div
-                  className="absolute top-0 bottom-0 w-0.5 bg-slate-800/70"
-                  style={{ left: "80%" }}
-                  title="৮০% কোহর্ট সীমা"
-                />
-              </div>
+          {/* VIEW 1: DISCUSSION */}
+          {circleSegment === "discussion" && (
+            <CircleDiscussionPanel
+              circle={activeCircle}
+              chapterNo={activeCircle.currentGroupChapter}
+              myUid={myUid}
+              canManage={canManageRoles}
+              presenterUserId={activeSession?.presenterUserId ?? null}
+              discussions={circleDiscussions}
+              notify={notify}
+              onRefresh={onRefresh}
+            />
+          )}
 
-              {cohortGate.pendingUserIds.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                  <span className="text-slate-500 font-medium">⏳ রিডিং প্র্যাকটিস বাকি:</span>
-                  {cohortGate.pendingUserIds.map((pid) => {
-                    const pName = profileMap[pid]?.name ?? "সহপাঠী";
-                    return (
-                      <span
-                        key={pid}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-900"
+          {/* VIEW 2: PEERS & POKES */}
+          {circleSegment === "peers" && (
+            <div className="space-y-4">
+              {myIncomingPokes.length > 0 && (
+                <SectionCard
+                  title={
+                    <span className="inline-flex items-center gap-1.5">
+                      <BellRing className="w-4 h-4 text-gold" />
+                      {isBn
+                        ? `সহপাঠীদের রিমাইন্ডার (${myIncomingPokes.length})`
+                        : `Peer Reminders (${myIncomingPokes.length})`}
+                    </span>
+                  }
+                >
+                  <div className="space-y-2">
+                    {myIncomingPokes.slice(0, 4).map((pk) => (
+                      <div
+                        key={pk.id}
+                        className="p-3 rounded-xl bg-gold-soft/50 border border-gold/25 text-xs space-y-2"
                       >
-                        {pName}
-                        {pid !== myUid && (
-                          <button
-                            type="button"
-                            disabled={busyAction === `poke-${pid}`}
-                            onClick={() => sendFriendlyPoke(pid)}
-                            className="text-emerald-700 font-bold hover:underline cursor-pointer"
-                            title="বন্ধুকে রিমাইন্ডার পাঠান"
-                          >
-                            👋 Poke
-                          </button>
+                        <p className="font-semibold text-ink">
+                          {pk.senderName}: <span className="font-normal">“{pk.presetMessage}”</span>
+                        </p>
+                        {pk.quickReply ? (
+                          <p className="text-[11px] text-brand font-semibold">
+                            ✓ {pk.quickReply}
+                          </p>
+                        ) : (
+                          <div className="flex flex-wrap gap-1.5">
+                            {[
+                              "আজই শেষ করছি ইনশাআল্লাহ! 📖",
+                              "অর্ধেক পড়া শেষ! 🔥",
+                              "শুক্রবার দেখা হচ্ছে! 🙌",
+                            ].map((rep) => (
+                              <button
+                                key={rep}
+                                type="button"
+                                disabled={busyAction === `reply-${pk.id}`}
+                                onClick={() => replyPoke(pk.id, rep)}
+                                className="px-2.5 py-1 rounded-full bg-surface border border-line text-ink text-[11px] font-medium hover:bg-surface-2 cursor-pointer"
+                              >
+                                {rep}
+                              </button>
+                            ))}
+                          </div>
                         )}
-                      </span>
-                    );
-                  })}
-                </div>
+                      </div>
+                    ))}
+                  </div>
+                </SectionCard>
               )}
-            </div>
-          </Card>
 
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-            {/* LEFT: Member Progress Matrix + Circle Lead Voting + Pokes */}
-            <div className="lg:col-span-5 space-y-4">
-              <Card className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-sm font-bold text-slate-900">
-                    👥 সহপাঠীদের অগ্রগতি ও সার্কেল লিড ভোট ({activeCircle.memberIds.length})
-                  </h3>
-                  {activeCircle.inviteCode && (
+              <SectionCard
+                title={isBn ? "সহপাঠী ও অগ্রগতি" : "Peers & Chapter Progress"}
+                subtitle={
+                  activeCircle.inviteCode
+                    ? `${isBn ? "আমন্ত্রণ কোড:" : "Invite code:"} ${activeCircle.inviteCode}`
+                    : undefined
+                }
+                right={
+                  activeCircle.inviteCode ? (
                     <button
                       type="button"
                       onClick={() => {
                         navigator.clipboard?.writeText(activeCircle.inviteCode);
-                        notify("কোড কপি হয়েছে!", "ok");
+                        notify(isBn ? "কোড কপি হয়েছে!" : "Invite code copied!", "ok");
                       }}
-                      className="inline-flex items-center gap-1 text-[11px] font-mono bg-slate-100 px-2 py-0.5 rounded cursor-pointer"
+                      className="inline-flex items-center gap-1 text-xs font-mono bg-surface-2 px-2.5 py-1 rounded-full text-muted hover:text-ink cursor-pointer"
                     >
                       <Copy className="w-3 h-3" /> {activeCircle.inviteCode}
                     </button>
-                  )}
-                </div>
-
-                <div className="space-y-2.5">
+                  ) : undefined
+                }
+              >
+                <div className="divide-y divide-line">
                   {activeCircle.memberIds.map((uid) => {
                     const prof = profileMap[uid];
                     const mStage =
@@ -656,276 +674,179 @@ export default function WebCircleHub({
                     const isLead = activeCircle.circleLeadId === uid;
                     const isCircleMentor = activeCircle.supervisorId === uid;
                     const isPresenter = activeSession?.presenterUserId === uid;
-                    const memberBaseRole = (prof?.baseRole || prof?.role || "member").toLowerCase();
-                    const buddyId =
-                      peerBuddyByKey[
-                        `${activeCircle.id}_${activeCircle.currentGroupChapter}_${uid}`
-                      ] ?? "";
+                    const primaryRoleBadge = isCircleMentor
+                      ? isBn
+                        ? "মেন্টর"
+                        : "Mentor"
+                      : isLead
+                      ? isBn
+                        ? "লিড"
+                        : "Lead"
+                      : isPresenter
+                      ? isBn
+                        ? "উপস্থাপক"
+                        : "Presenter"
+                      : uid === myUid
+                      ? isBn
+                        ? "আমি"
+                        : "You"
+                      : null;
                     const myVoted = activeCircle.circleLeadVotes[myUid] === uid;
                     const voteCount = Object.values(activeCircle.circleLeadVotes).filter(
                       (cand) => cand === uid
                     ).length;
 
                     return (
-                      <div
-                        key={uid}
-                        className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2"
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0 space-y-1">
-                            <p className="text-xs font-bold text-slate-900 flex flex-wrap items-center gap-1">
-                              <span>{prof?.name ?? "গবেষক"}</span>
-                              {(prof?.role === "admin" || prof?.baseRole === "admin") && (
-                                <Pill tone="red">🛡️ অ্যাডমিন</Pill>
-                              )}
-                              {isCircleMentor && <Pill tone="blue">🎓 মেন্টর</Pill>}
-                              {isLead && <Pill tone="amber">⭐ লিড</Pill>}
-                              {isPresenter && <Pill tone="emerald">🎤 উপস্থাপক</Pill>}
-                              {!isCircleMentor && !isLead && !isPresenter && (
-                                <Pill tone="slate">
-                                  {memberBaseRole === "researcher" ? "🔬 গবেষক" : "🚀 উদ্যোক্তা"}
-                                </Pill>
-                              )}
-                              {uid === myUid && <Pill tone="emerald">আমি</Pill>}
-                            </p>
-                            <p className="text-[11px] text-slate-500 flex flex-wrap items-center gap-1.5">
-                              <span>{prof?.department ?? "একাডেমিক সদস্য"}</span>
-                              <span>•</span>
-                              <span
-                                className={
-                                  practiceDone
-                                    ? "text-emerald-700 font-semibold"
-                                    : "text-amber-700 font-medium"
-                                }
-                              >
-                                {practiceDone
-                                  ? `✓ অধ্যায় ${activeCircle.currentGroupChapter} প্র্যাকটিস সম্পন্ন`
-                                  : `⏳ ${mStage}`}
-                              </span>
-                              {buddyId && profileMap[buddyId] && (
-                                <span className="text-indigo-700 font-medium">
-                                  • 🤝 বাডি: {profileMap[buddyId].name}
-                                </span>
-                              )}
-                            </p>
-                          </div>
-
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <button
-                              type="button"
-                              disabled={busyAction === `lead-${uid}`}
-                              onClick={() => voteLead(uid)}
-                              title="সার্কেল লিড হিসেবে ভোট দিন"
-                              className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer ${
-                                myVoted
-                                  ? "bg-amber-100 border-amber-300 text-amber-950"
-                                  : "bg-white border-slate-200 text-slate-600 hover:bg-slate-100"
-                              }`}
-                            >
-                              <Star className="w-3 h-3" /> {voteCount}
-                            </button>
-
-                            {uid !== myUid && (
-                              <button
-                                type="button"
-                                disabled={busyAction === `poke-${uid}`}
-                                onClick={() => sendFriendlyPoke(uid)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-emerald-50 hover:bg-emerald-100 text-[#0F5132] border border-emerald-200 cursor-pointer"
-                              >
-                                👋 Poke
-                              </button>
+                      <div key={uid} className="py-3 flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-sm font-medium text-ink truncate">
+                              {prof?.name ?? (isBn ? "সদস্য" : "Member")}
+                            </span>
+                            {primaryRoleBadge && (
+                              <Pill tone={isCircleMentor ? "blue" : isLead ? "amber" : "emerald"}>
+                                {primaryRoleBadge}
+                              </Pill>
                             )}
+                            <Pill tone={practiceDone ? "emerald" : "slate"}>
+                              {practiceDone ? (isBn ? "সম্পন্ন" : "Done") : mStage}
+                            </Pill>
                           </div>
+                          <p className="text-xs text-muted mt-0.5 truncate">
+                            {prof?.department ?? (isBn ? "সদস্য" : "Researcher")}
+                          </p>
                         </div>
 
-                        {canManageRoles && (
-                          <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-200/60 text-[11px]">
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            disabled={busyAction === `lead-${uid}`}
+                            onClick={() => voteLead(uid)}
+                            title={isBn ? "সার্কেল লিড ভোট" : "Vote Circle Lead"}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium border cursor-pointer ${
+                              myVoted
+                                ? "bg-gold-soft border-gold/40 text-gold"
+                                : "bg-surface border-line text-muted hover:text-ink"
+                            }`}
+                          >
+                            <Star className="w-3 h-3" /> {voteCount}
+                          </button>
+                          {uid !== myUid && !practiceDone && (
                             <button
                               type="button"
-                              disabled={isLead || busyAction === `role-assign_circle_lead-${uid}`}
-                              onClick={() => manageCircleRole("assign_circle_lead", uid)}
-                              className="px-2 py-0.5 rounded bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 disabled:opacity-40 cursor-pointer"
+                              disabled={busyAction === `poke-${uid}`}
+                              onClick={() => sendFriendlyPoke(uid)}
+                              className="px-2.5 py-1 rounded-full text-xs font-medium bg-brand-soft text-brand hover:opacity-90 cursor-pointer"
                             >
-                              {isLead ? "✓ সার্কেল লিড" : "⭐ লিড দিন"}
+                              {isBn ? "রিমাইন্ড" : "Poke"}
                             </button>
-                            <button
-                              type="button"
-                              disabled={isPresenter || busyAction === `role-assign_presenter-${uid}`}
-                              onClick={() => manageCircleRole("assign_presenter", uid)}
-                              className="px-2 py-0.5 rounded bg-sky-50 hover:bg-sky-100 text-sky-900 border border-sky-200 disabled:opacity-40 cursor-pointer"
-                            >
-                              {isPresenter ? "✓ উপস্থাপক" : "🎤 উপস্থাপক করুন"}
-                            </button>
-                            {isAdminOrMentor && !isCircleMentor && (
-                              <button
-                                type="button"
-                                disabled={busyAction === `role-assign_mentor-${uid}`}
-                                onClick={() => manageCircleRole("assign_mentor", uid)}
-                                className="px-2 py-0.5 rounded bg-violet-50 hover:bg-violet-100 text-violet-900 border border-violet-200 cursor-pointer"
-                              >
-                                🎓 মেন্টর দিন
-                              </button>
-                            )}
-                            {activeCircle.memberIds.length > 1 && (
-                              <select
-                                value={buddyId}
-                                disabled={busyAction === `role-assign_peer_buddy-${uid}`}
-                                onChange={(e) => {
-                                  if (e.target.value) {
-                                    manageCircleRole("assign_peer_buddy", uid, e.target.value);
-                                  }
-                                }}
-                                className="px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-700 text-[11px]"
-                              >
-                                <option value="">🤝 পিয়ার বাডি…</option>
-                                {activeCircle.memberIds
-                                  .filter((other) => other !== uid)
-                                  .map((other) => (
-                                    <option key={other} value={other}>
-                                      🤝 {profileMap[other]?.name ?? "সহপাঠী"}
-                                    </option>
-                                  ))}
-                              </select>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </Card>
-
-              {/* Incoming Pokes Box */}
-              {myIncomingPokes.length > 0 && (
-                <Card className="space-y-2.5 bg-amber-50/40 border-amber-200">
-                  <h3 className="text-xs font-bold text-amber-950 flex items-center gap-1.5">
-                    <BellRing className="w-4 h-4 text-amber-600" /> সহপাঠীদের রিমাইন্ডার ({myIncomingPokes.length})
-                  </h3>
-                  {myIncomingPokes.slice(0, 4).map((pk) => (
-                    <div key={pk.id} className="p-2.5 rounded-lg bg-white border border-amber-200 text-xs space-y-1.5">
-                      <p className="font-semibold text-slate-800">
-                        {pk.senderName}: <span className="font-normal">“{pk.presetMessage}”</span>
-                      </p>
-                      {pk.quickReply ? (
-                        <p className="text-[11px] text-emerald-700 font-semibold">✓ আপনার উত্তর: {pk.quickReply}</p>
-                      ) : (
-                        <div className="flex flex-wrap gap-1.5">
-                          {["আজই শেষ করছি ইনশাআল্লাহ! 📖", "অর্ধেক পড়া শেষ! 🔥", "শুক্রবার দেখা হচ্ছে! 🙌"].map(
-                            (rep) => (
-                              <button
-                                key={rep}
-                                type="button"
-                                disabled={busyAction === `reply-${pk.id}`}
-                                onClick={() => replyPoke(pk.id, rep)}
-                                className="px-2 py-0.5 rounded bg-amber-100 hover:bg-amber-200 text-amber-950 text-[11px] font-medium cursor-pointer"
-                              >
-                                {rep}
-                              </button>
-                            )
                           )}
                         </div>
-                      )}
-                    </div>
-                  ))}
-                </Card>
-              )}
-            </div>
-
-            {/* RIGHT: Group Discussions, Weekly Poll & Structured Academic Debate Thread */}
-            <div className="lg:col-span-7 space-y-4">
-              {/* Group Discussions */}
-              <CircleDiscussionPanel
-                circle={activeCircle}
-                chapterNo={activeCircle.currentGroupChapter}
-                myUid={myUid}
-                canManage={canManageRoles}
-                presenterUserId={activeSession?.presenterUserId ?? null}
-                discussions={circleDiscussions}
-                notify={notify}
-                onRefresh={onRefresh}
-              />
-
-              {/* Polls */}
-              {circlePolls.length > 0 && (
-                <Card className="space-y-3">
-                  <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
-                    <Vote className="w-4 h-4 text-[#0F5132]" /> সাপ্তাহিক মতামত জরিপ (Poll)
-                  </h3>
-                  {circlePolls.slice(0, 2).map((poll) => {
-                    const totalVotes = Object.keys(poll.votesByUser).length;
-                    const myChoice = poll.votesByUser[myUid];
-                    return (
-                      <div key={poll.id} className="space-y-2">
-                        <p className="text-xs font-semibold text-slate-800">{poll.question}</p>
-                        <div className="space-y-1.5">
-                          {poll.options.map((opt, idx) => {
-                            const count = Object.values(poll.votesByUser).filter((v) => v === idx).length;
-                            const pct = totalVotes > 0 ? Math.round((count / totalVotes) * 100) : 0;
-                            const chosen = myChoice === idx;
-                            return (
-                              <button
-                                key={idx}
-                                type="button"
-                                disabled={busyAction === `poll-${poll.id}`}
-                                onClick={() => votePollOption(poll.id, idx)}
-                                className={`w-full text-left px-3 py-2 rounded-xl border text-xs flex items-center justify-between transition cursor-pointer ${
-                                  chosen
-                                    ? "bg-emerald-50 border-[#0F5132] font-bold text-[#0F5132]"
-                                    : "bg-slate-50 border-slate-200 hover:bg-slate-100 text-slate-800"
-                                }`}
-                              >
-                                <span>{opt}</span>
-                                <span className="text-[11px] text-slate-500">
-                                  {count} ভোট ({pct}%)
-                                </span>
-                              </button>
-                            );
-                          })}
-                        </div>
                       </div>
                     );
                   })}
-                </Card>
+                </div>
+              </SectionCard>
+            </div>
+          )}
+
+          {/* VIEW 3: POLLS & DEBATE */}
+          {circleSegment === "polls" && (
+            <div className="space-y-4">
+              {circlePolls.length > 0 && (
+                <SectionCard
+                  title={
+                    <span className="inline-flex items-center gap-1.5">
+                      <Vote className="w-4 h-4 text-brand" />
+                      {isBn ? "সাপ্তাহিক মতামত জরিপ" : "Weekly Circle Polls"}
+                    </span>
+                  }
+                >
+                  <div className="space-y-4">
+                    {circlePolls.slice(0, 2).map((poll) => {
+                      const totalVotes = Object.keys(poll.votesByUser).length;
+                      const myChoice = poll.votesByUser[myUid];
+                      return (
+                        <div key={poll.id} className="space-y-2">
+                          <p className="text-sm font-medium text-ink">{poll.question}</p>
+                          <div className="space-y-1.5">
+                            {poll.options.map((opt, idx) => {
+                              const count = Object.values(poll.votesByUser).filter(
+                                (v) => v === idx
+                              ).length;
+                              const pct =
+                                totalVotes > 0 ? Math.round((count / totalVotes) * 100) : 0;
+                              const chosen = myChoice === idx;
+                              return (
+                                <button
+                                  key={idx}
+                                  type="button"
+                                  disabled={busyAction === `poll-${poll.id}`}
+                                  onClick={() => votePollOption(poll.id, idx)}
+                                  className={`w-full text-left px-3.5 py-2.5 rounded-xl border text-xs flex items-center justify-between transition cursor-pointer ${
+                                    chosen
+                                      ? "bg-brand-soft border-brand font-semibold text-brand"
+                                      : "bg-surface-2/60 border-line hover:bg-surface-2 text-ink"
+                                  }`}
+                                >
+                                  <span>{opt}</span>
+                                  <span className="text-[11px] text-muted">
+                                    {count} ({pct}%)
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </SectionCard>
               )}
 
-              {/* Structured Academic Debate */}
-              <Card className="space-y-4">
-                <div>
-                  <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
-                    <MessageSquare className="w-4 h-4 text-[#0F5132]" /> অধ্যায়ভিত্তিক একাডেমিক বিতর্ক (Scholarly Debate)
-                  </h3>
-                  <p className="text-xs text-slate-600 mt-0.5">
-                    {activeThread
-                      ? activeThread.title
-                      : `অধ্যায় ${activeCircle.currentGroupChapter}-এর মূল যুক্তির পক্ষে, বিপক্ষে বা সমন্বিত সংশ্লেষণ লিখুন`}
-                  </p>
-                </div>
-
-                <form onSubmit={postDebate} className="space-y-2.5 bg-slate-50 p-3.5 rounded-xl border border-slate-200">
+              <SectionCard
+                title={
+                  <span className="inline-flex items-center gap-1.5">
+                    <MessageSquare className="w-4 h-4 text-brand" />
+                    {isBn ? "অধ্যায়ভিত্তিক একাডেমিক বিতর্ক" : "Scholarly Chapter Debate"}
+                  </span>
+                }
+                subtitle={
+                  activeThread
+                    ? activeThread.title
+                    : isBn
+                    ? `অধ্যায় ${activeCircle.currentGroupChapter}-এর মূল যুক্তির পক্ষে, বিপক্ষে বা সমন্বিত সংশ্লেষণ লিখুন`
+                    : `Share a support, counter or synthesis point for Chapter ${activeCircle.currentGroupChapter}`
+                }
+              >
+                <form
+                  onSubmit={postDebate}
+                  className="space-y-3 bg-surface-2/60 p-4 rounded-xl border border-line mb-4"
+                >
                   {!activeThread && (
                     <input
                       value={newThreadTitle}
                       onChange={(e) => setNewThreadTitle(e.target.value)}
-                      placeholder="বিতর্কের শিরোনাম (ঐচ্ছিক)"
+                      placeholder={isBn ? "বিতর্কের শিরোনাম (ঐচ্ছিক)" : "Debate topic (optional)"}
                       className={inputCls}
                     />
                   )}
                   <div className="flex flex-wrap gap-1.5">
                     {(
                       [
-                        { key: "support", label: "🟢 পক্ষে যুক্তি (Support)" },
-                        { key: "counter", label: "🔴 পাল্টা যুক্তি (Counter)" },
-                        { key: "synthesis", label: "🟡 সংশ্লেষণ (Synthesis)" },
+                        { key: "support", label: isBn ? "পক্ষে যুক্তি" : "Support" },
+                        { key: "counter", label: isBn ? "পাল্টা যুক্তি" : "Counter" },
+                        { key: "synthesis", label: isBn ? "সংশ্লেষণ" : "Synthesis" },
                       ] as const
                     ).map((s) => (
                       <button
                         key={s.key}
                         type="button"
                         onClick={() => setStance(s.key)}
-                        className={`px-3 py-1 rounded-lg text-xs font-semibold border cursor-pointer ${
+                        className={`px-3 py-1 rounded-full text-xs font-medium border cursor-pointer ${
                           stance === s.key
-                            ? "bg-[#0F5132] text-white border-[#0F5132]"
-                            : "bg-white text-slate-700 border-slate-200"
+                            ? "bg-brand text-brand-on border-brand"
+                            : "bg-surface text-ink border-line"
                         }`}
                       >
                         {s.label}
@@ -937,27 +858,36 @@ export default function WebCircleHub({
                     rows={3}
                     value={commentBody}
                     onChange={(e) => setCommentBody(e.target.value)}
-                    placeholder="তথ্য ও যুক্তিসহ আপনার সংক্ষিপ্ত একাডেমিক মতামত লিখুন…"
+                    placeholder={
+                      isBn
+                        ? "তথ্য ও যুক্তিসহ আপনার সংক্ষিপ্ত মতামত লিখুন…"
+                        : "Write your evidence-based argument…"
+                    }
                     className={inputCls}
                   />
                   <div className="flex justify-end">
                     <Btn type="submit" busy={postingDebate}>
-                      বিতর্কে যুক্ত করুন
+                      {isBn ? "মতামত যুক্ত করুন" : "Post Argument"}
                     </Btn>
                   </div>
                 </form>
 
-                <div className="space-y-2.5 max-h-96 overflow-y-auto">
+                <div className="space-y-2.5">
                   {threadComments.length === 0 ? (
-                    <p className="text-xs text-slate-500 text-center py-4">
-                      এখনো কোনো মন্তব্য নেই — প্রথম যুক্তিটি আপনিই তুলে ধরুন!
-                    </p>
+                    <Empty>
+                      {isBn
+                        ? "এখনো কোনো মন্তব্য নেই — প্রথম যুক্তিটি আপনিই তুলে ধরুন!"
+                        : "No comments yet — start the debate above."}
+                    </Empty>
                   ) : (
                     threadComments.map((cm) => (
-                      <div key={cm.id} className="p-3 rounded-xl border border-slate-200 bg-white space-y-1">
+                      <div
+                        key={cm.id}
+                        className="p-3.5 rounded-xl border border-line bg-surface space-y-1.5"
+                      >
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-2">
-                            <span className="text-xs font-bold text-slate-900">{cm.authorName}</span>
+                            <span className="text-xs font-semibold text-ink">{cm.authorName}</span>
                             <Pill
                               tone={
                                 cm.stance === "support"
@@ -968,22 +898,179 @@ export default function WebCircleHub({
                               }
                             >
                               {cm.stance === "support"
-                                ? "পক্ষে"
+                                ? isBn
+                                  ? "পক্ষে"
+                                  : "Support"
                                 : cm.stance === "counter"
-                                ? "পাল্টা যুক্তি"
-                                : "সংশ্লেষণ"}
+                                ? isBn
+                                  ? "পাল্টা"
+                                  : "Counter"
+                                : isBn
+                                ? "সংশ্লেষণ"
+                                : "Synthesis"}
                             </Pill>
                           </div>
-                          <span className="text-[11px] text-slate-400">{shortDate(cm.createdAt)}</span>
+                          <span className="text-[11px] text-muted">{shortDate(cm.createdAt)}</span>
                         </div>
-                        <p className="text-xs text-slate-800 leading-relaxed whitespace-pre-wrap">{cm.body}</p>
+                        <p className="text-xs text-ink/90 leading-relaxed whitespace-pre-wrap">
+                          {cm.body}
+                        </p>
                       </div>
                     ))
                   )}
                 </div>
-              </Card>
+              </SectionCard>
             </div>
-          </div>
+          )}
+
+          {/* Manage Circle Drawer (Role Management, Gate Override, Schedule & 6-Stage Breakdown) */}
+          <Drawer
+            open={manageOpen}
+            onClose={() => setManageOpen(false)}
+            title={isBn ? `সার্কেল ম্যানেজ — ${activeCircle.name}` : `Manage Circle — ${activeCircle.name}`}
+            subtitle={
+              isBn
+                ? "রোল নির্ধারণ, ৮০% গেট ওভাররাইড ও অধ্যায়ের ধাপ"
+                : "Assign roles, cohort gate override & chapter stages"
+            }
+          >
+            <div className="space-y-5">
+              {/* Gate Override */}
+              <SectionCard
+                title={isBn ? "৮০% কোহর্ট গেট" : "80% Cohort Gate"}
+                subtitle={`${cohortGate.completedMembers}/${cohortGate.totalMembers} (${cohortGate.percent}%)`}
+                right={
+                  !cohortGate.gateMet && (
+                    <Btn
+                      variant="soft"
+                      busy={busyAction === "force-unlock"}
+                      onClick={unlockCohortChapter}
+                    >
+                      <Unlock className="w-3.5 h-3.5" />
+                      {isBn ? "পরের অধ্যায় আনলক" : "Unlock Next"}
+                    </Btn>
+                  )
+                }
+              >
+                <p className="text-xs text-muted">
+                  {isBn
+                    ? `বর্তমান অধ্যায় ${cohortGate.currentGroupChapter} · মেন্টর বা অ্যাডমিন চাইলে ৮০%-এর আগেই পরবর্তী অধ্যায় খুলে দিতে পারেন।`
+                    : `Chapter ${cohortGate.currentGroupChapter} · Managers can unlock the next chapter early if needed.`}
+                </p>
+              </SectionCard>
+
+              {/* My 6-Stage Progress Breakdown */}
+              <SectionCard
+                title={isBn ? "আমার ৬-ধাপ অগ্রগতি" : "My 6-Stage Progress"}
+                subtitle={currentStage}
+              >
+                <div className="grid grid-cols-2 gap-2">
+                  {PROGRESS_STAGES.map((st) => {
+                    const done = st.step <= currentStep;
+                    return (
+                      <div
+                        key={st.key}
+                        className={`p-2.5 rounded-xl border text-xs flex items-center justify-between ${
+                          done
+                            ? "bg-brand-soft border-brand/30 text-brand font-medium"
+                            : "bg-surface-2 border-line text-muted"
+                        }`}
+                      >
+                        <span>
+                          {st.step}. {isBn ? st.bn : st.key}
+                        </span>
+                        {done && <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />}
+                      </div>
+                    );
+                  })}
+                </div>
+              </SectionCard>
+
+              {/* Role Assignment & Peer Buddies */}
+              {canManageRoles && (
+                <SectionCard
+                  title={isBn ? "সদস্যদের রোল ও বাডি" : "Member Roles & Peer Buddies"}
+                >
+                  <div className="divide-y divide-line">
+                    {activeCircle.memberIds.map((uid) => {
+                      const prof = profileMap[uid];
+                      const isLead = activeCircle.circleLeadId === uid;
+                      const isCircleMentor = activeCircle.supervisorId === uid;
+                      const isPresenter = activeSession?.presenterUserId === uid;
+                      const buddyId =
+                        peerBuddyByKey[
+                          `${activeCircle.id}_${activeCircle.currentGroupChapter}_${uid}`
+                        ] ?? "";
+                      return (
+                        <div key={uid} className="py-3 space-y-2">
+                          <div className="text-xs font-semibold text-ink">
+                            {prof?.name ?? "Member"}
+                          </div>
+                          <div className="flex flex-wrap gap-1.5 text-[11px]">
+                            <button
+                              type="button"
+                              disabled={
+                                isLead || busyAction === `role-assign_circle_lead-${uid}`
+                              }
+                              onClick={() => manageCircleRole("assign_circle_lead", uid)}
+                              className="px-2.5 py-1 rounded-full bg-gold-soft text-gold font-medium disabled:opacity-40 cursor-pointer"
+                            >
+                              {isLead ? "✓ Lead" : isBn ? "লিড দিন" : "Set Lead"}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={
+                                isPresenter || busyAction === `role-assign_presenter-${uid}`
+                              }
+                              onClick={() => manageCircleRole("assign_presenter", uid)}
+                              className="px-2.5 py-1 rounded-full bg-brand-soft text-brand font-medium disabled:opacity-40 cursor-pointer"
+                            >
+                              {isPresenter
+                                ? "✓ Presenter"
+                                : isBn
+                                ? "উপস্থাপক করুন"
+                                : "Set Presenter"}
+                            </button>
+                            {isAdminOrMentor && !isCircleMentor && (
+                              <button
+                                type="button"
+                                disabled={busyAction === `role-assign_mentor-${uid}`}
+                                onClick={() => manageCircleRole("assign_mentor", uid)}
+                                className="px-2.5 py-1 rounded-full bg-surface-2 text-ink font-medium cursor-pointer"
+                              >
+                                {isBn ? "মেন্টর দিন" : "Set Mentor"}
+                              </button>
+                            )}
+                            {activeCircle.memberIds.length > 1 && (
+                              <select
+                                value={buddyId}
+                                disabled={busyAction === `role-assign_peer_buddy-${uid}`}
+                                onChange={(e) => {
+                                  if (e.target.value) {
+                                    manageCircleRole("assign_peer_buddy", uid, e.target.value);
+                                  }
+                                }}
+                                className="px-2 py-1 rounded-full bg-surface border border-line text-ink text-[11px]"
+                              >
+                                <option value="">{isBn ? "পিয়ার বাডি…" : "Peer buddy…"}</option>
+                                {activeCircle.memberIds
+                                  .filter((other) => other !== uid)
+                                  .map((other) => (
+                                    <option key={other} value={other}>
+                                      {profileMap[other]?.name ?? "Peer"}
+                                    </option>
+                                  ))}
+                              </select>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </SectionCard>
+              )}
+            </div>
+          </Drawer>
         </>
       )}
 

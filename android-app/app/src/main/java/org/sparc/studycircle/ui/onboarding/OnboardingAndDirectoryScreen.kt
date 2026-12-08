@@ -53,7 +53,8 @@ private val ALL_SKILL_TAGS = listOf(
 fun OnboardingAndDirectoryScreen(
     state: SparcAppState,
     repository: SparcRepository,
-    initialSubTab: Int = 0
+    initialSubTab: Int = 0,
+    hideTopPills: Boolean = false
 ) {
     val p = LocalSparcPalette.current
     var subTab by remember(initialSubTab) { mutableIntStateOf(initialSubTab) }
@@ -73,15 +74,17 @@ fun OnboardingAndDirectoryScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
-            SparcSegmentedPills(
-                options = listOf(
-                    tr("গবেষক ডিরেক্টরি", "Researcher Directory"),
-                    tr("প্রোফাইল ও ফটো স্টুডিও", "Profile & Photo Studio")
-                ),
-                selectedIndex = subTab,
-                onSelect = { subTab = it }
-            )
+        if (!hideTopPills) {
+            Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                SparcSegmentedPills(
+                    options = listOf(
+                        tr("গবেষক ডিরেক্টরি", "Researcher Directory"),
+                        tr("প্রোফাইল ও ফটো স্টুডিও", "Profile & Photo Studio")
+                    ),
+                    selectedIndex = subTab,
+                    onSelect = { subTab = it }
+                )
+            }
         }
 
         if (subTab == 1) {

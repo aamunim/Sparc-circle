@@ -2,7 +2,143 @@
 @tailwind components;
 @tailwind utilities;
 
-body {
-  background-color: #f8f7f4;
-  color: #0f172a;
+/* ============================================================
+   SPARC v5.0 — "Calm Academic Studio" design tokens
+   Use via Tailwind: bg-paper, bg-surface, text-ink, text-muted,
+   border-line, bg-brand, text-brand, bg-brand-soft, text-gold …
+   ============================================================ */
+:root {
+  --paper: 250 248 245;        /* #FAF8F5 page background */
+  --surface: 255 255 255;      /* cards */
+  --surface-2: 244 241 236;    /* subtle fills, segmented track */
+  --ink: 15 23 42;             /* primary text */
+  --muted: 100 116 139;        /* secondary text */
+  --line: 231 226 218;         /* hairline borders */
+  --brand: 15 81 50;           /* #0F5132 emerald */
+  --brand-strong: 11 64 39;
+  --brand-soft: 232 243 236;
+  --on-brand: 255 255 255;
+  --gold: 217 119 6;           /* #D97706 */
+  --gold-soft: 254 246 231;
+  --danger: 220 38 38;
+  color-scheme: light;
 }
+
+.dark {
+  --paper: 14 17 22;
+  --surface: 22 27 34;
+  --surface-2: 31 37 46;
+  --ink: 230 237 243;
+  --muted: 139 148 158;
+  --line: 48 54 61;
+  --brand: 52 168 107;
+  --brand-strong: 74 192 129;
+  --brand-soft: 20 48 34;
+  --on-brand: 255 255 255;
+  --gold: 245 158 11;
+  --gold-soft: 51 38 14;
+  --danger: 248 113 113;
+  color-scheme: dark;
+}
+
+html,
+body {
+  background-color: rgb(var(--paper));
+  color: rgb(var(--ink));
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgb(var(--line)) transparent;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  scrollbar-width: none;
+}
+
+/* ============================================================
+   Dark-mode compatibility layer for legacy hardcoded utilities.
+   Older screens use bg-white / text-slate-* / border-slate-* …
+   These overrides keep them readable in dark mode. New v5 code
+   should prefer the semantic tokens above.
+   ============================================================ */
+.dark .bg-white,
+.dark .bg-\[\#fff\],
+.dark .bg-\[\#ffffff\],
+.dark .bg-\[\#FFFFFF\] { background-color: rgb(var(--surface)) !important; }
+.dark .bg-white\/90,
+.dark .bg-white\/80,
+.dark .bg-white\/70,
+.dark .bg-white\/60 { background-color: rgb(var(--surface) / 0.9) !important; }
+.dark .bg-slate-50,
+.dark .bg-gray-50,
+.dark .bg-stone-50,
+.dark .bg-\[\#f8f7f4\],
+.dark .bg-\[\#F8F7F4\],
+.dark .bg-\[\#FAF8F5\],
+.dark .bg-\[\#faf8f5\],
+.dark .bg-\[\#F8FAFC\] { background-color: rgb(var(--paper)) !important; }
+.dark .bg-slate-100,
+.dark .bg-gray-100,
+.dark .bg-stone-100,
+.dark .bg-slate-200 { background-color: rgb(var(--surface-2)) !important; }
+.dark .hover\:bg-slate-50:hover,
+.dark .hover\:bg-slate-100:hover,
+.dark .hover\:bg-gray-50:hover { background-color: rgb(var(--surface-2)) !important; }
+
+.dark .text-slate-900,
+.dark .text-slate-800,
+.dark .text-gray-900,
+.dark .text-gray-800,
+.dark .text-black,
+.dark .text-\[\#0F172A\] { color: rgb(var(--ink)) !important; }
+.dark .text-slate-700,
+.dark .text-slate-600,
+.dark .text-gray-700,
+.dark .text-gray-600 { color: rgb(var(--ink) / 0.78) !important; }
+.dark .text-slate-500,
+.dark .text-slate-400,
+.dark .text-gray-500,
+.dark .text-gray-400 { color: rgb(var(--muted)) !important; }
+
+.dark .border-slate-100,
+.dark .border-slate-200,
+.dark .border-slate-300,
+.dark .border-gray-100,
+.dark .border-gray-200,
+.dark .border-gray-300,
+.dark .divide-slate-100 > * + *,
+.dark .divide-slate-200 > * + * { border-color: rgb(var(--line)) !important; }
+
+.dark .bg-emerald-50,
+.dark .bg-green-50 { background-color: rgb(var(--brand-soft)) !important; }
+.dark .bg-amber-50,
+.dark .bg-yellow-50,
+.dark .bg-orange-50 { background-color: rgb(var(--gold-soft)) !important; }
+.dark .bg-red-50,
+.dark .bg-rose-50 { background-color: rgb(127 29 29 / 0.25) !important; }
+.dark .bg-blue-50,
+.dark .bg-indigo-50,
+.dark .bg-sky-50,
+.dark .bg-violet-50,
+.dark .bg-purple-50 { background-color: rgb(30 41 59 / 0.7) !important; }
+.dark .text-emerald-900,
+.dark .text-emerald-800,
+.dark .text-emerald-700,
+.dark .text-\[\#0F5132\] { color: rgb(var(--brand-strong)) !important; }
+.dark .text-amber-900,
+.dark .text-amber-800,
+.dark .text-amber-700 { color: rgb(var(--gold)) !important; }
+
+.dark input,
+.dark textarea,
+.dark select {
+  background-color: rgb(var(--surface-2));
+  color: rgb(var(--ink));
+  border-color: rgb(var(--line));
+}
+.dark input::placeholder,
+.dark textarea::placeholder { color: rgb(var(--muted)); }

@@ -26,15 +26,25 @@ class SparcApp : Application() {
         SparcNotificationHelper.ensureChannel(this)
         val json = Json { ignoreUnknownKeys = true }
         val prefs = getSharedPreferences("sparc_ui_prefs", Context.MODE_PRIVATE)
-        val savedTheme = prefs.getString("visual_theme", SparcVisualTheme.COBALT_SAAS.name)
-        val initialTheme = runCatching {
-            SparcVisualTheme.valueOf(savedTheme ?: SparcVisualTheme.COBALT_SAAS.name)
-        }.getOrDefault(SparcVisualTheme.COBALT_SAAS)
+        val savedTheme = prefs.getString("visual_theme", SparcVisualTheme.CALM_STUDIO.name)
+        // v5.0 one-time migration: move everyone onto the Calm Academic Studio look once
+        val needsV5Migration = !prefs.getBoolean("v5_calm_studio_migrated", false)
+        val initialTheme = if (needsV5Migration) {
+            prefs.edit()
+                .putString("visual_theme", SparcVisualTheme.CALM_STUDIO.name)
+                .putBoolean("v5_calm_studio_migrated", true)
+                .apply()
+            SparcVisualTheme.CALM_STUDIO
+        } else {
+            runCatching {
+                SparcVisualTheme.valueOf(savedTheme ?: SparcVisualTheme.CALM_STUDIO.name)
+            }.getOrDefault(SparcVisualTheme.CALM_STUDIO)
+        }
 
         val isAuthenticated = prefs.getBoolean("is_authenticated", false)
         val savedName = prefs.getString("user_name", null)
         val savedDept = prefs.getString("user_dept", null)
-        val savedLang = prefs.getString("app_language", "bn") ?: "bn"
+        val savedLang = prefs.getString("app_language", "en") ?: "en"
         // Purge any legacy client-side API key vault from device storage (all keys now live in Admin Server Vault)
         if (prefs.contains("api_key_vault")) {
             prefs.edit().remove("api_key_vault").apply()
@@ -52,9 +62,12 @@ class SparcApp : Application() {
         } ?: AppCustomizationConfig()
 
         val savedUiCustomJson = prefs.getString("user_ui_customization", null)
-        val initialUiCustom = savedUiCustomJson?.let {
+        val initialUiCustom = (savedUiCustomJson?.let {
             runCatching { json.decodeFromString<UserUiCustomization>(it) }.getOrNull()
-        } ?: UserUiCustomization()
+        } ?: UserUiCustomization()).let { ui ->
+            // v5.0: the app now opens on "Today" — reset the legacy default landing tab once
+            if (needsV5Migration) ui.copy(defaultLandingTab = "TODAY") else ui
+        }
 
         val snapshotCacheFile = File(filesDir, "sparc_workspace_cache_v2.json")
         val initialCachedSnapshot = if (isAuthenticated && snapshotCacheFile.exists()) {

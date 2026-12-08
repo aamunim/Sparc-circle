@@ -43,6 +43,10 @@ interface Props {
   bookOrders: WebBookOrder[];
   notify: (msg: string, tone?: "ok" | "err") => void;
   onRefresh: () => void;
+  /** v5.0: Me hub opens a specific section directly. */
+  initialSubTab?: "writing" | "wallet" | "leaderboard";
+  /** v5.0: hide the internal section switcher (Me hub provides navigation). */
+  hideSubNav?: boolean;
 }
 
 export default function WebPublishAndWallet({
@@ -60,8 +64,11 @@ export default function WebPublishAndWallet({
   bookOrders,
   notify,
   onRefresh,
+  initialSubTab = "writing",
+  hideSubNav = false,
 }: Props) {
-  const [subTab, setSubTab] = useState<"writing" | "wallet" | "leaderboard">("writing");
+  const [subTab, setSubTab] = useState<"writing" | "wallet" | "leaderboard">(initialSubTab);
+  useEffect(() => setSubTab(initialSubTab), [initialSubTab]);
 
   // Writing studio state
   const [draft, setDraft] = useState("");

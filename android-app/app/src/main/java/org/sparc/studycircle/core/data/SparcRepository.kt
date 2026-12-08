@@ -18,8 +18,8 @@ import java.util.UUID
 
 data class SparcAppState(
     val isAuthenticated: Boolean = false,
-    val appLanguage: String = "bn", // "bn" or "en"
-    val visualTheme: SparcVisualTheme = SparcVisualTheme.COBALT_SAAS,
+    val appLanguage: String = "en", // "bn" or "en"
+    val visualTheme: SparcVisualTheme = SparcVisualTheme.CALM_STUDIO,
     val appCustomization: AppCustomizationConfig = AppCustomizationConfig(),
     val uiCustomization: UserUiCustomization = UserUiCustomization(),
     val apiVault: ApiKeyVaultConfig = ApiKeyVaultConfig(),
@@ -57,11 +57,11 @@ data class SparcAppState(
 
 class SparcRepository(
     private val supabaseClient: SupabaseRestClient = SupabaseRestClient(),
-    initialTheme: SparcVisualTheme = SparcVisualTheme.COBALT_SAAS,
+    initialTheme: SparcVisualTheme = SparcVisualTheme.CALM_STUDIO,
     initialAuthenticated: Boolean = false,
     initialUserName: String? = null,
     initialUserDept: String? = null,
-    initialLanguage: String = "bn",
+    initialLanguage: String = "en",
     initialApiVault: ApiKeyVaultConfig = ApiKeyVaultConfig(),
     initialSession: SupabaseAuthSession? = null,
     initialAppCustomization: AppCustomizationConfig = AppCustomizationConfig(),
@@ -371,6 +371,15 @@ class SparcRepository(
                 }
             )
         }
+    }
+
+    /** v5: persist LIGHT / DARK / SYSTEM appearance via the existing UI customization store. */
+    fun setThemeMode(mode: String) {
+        val normalized = when (mode.uppercase()) {
+            "LIGHT", "DARK" -> mode.uppercase()
+            else -> "SYSTEM"
+        }
+        updateUiCustomization(_state.value.uiCustomization.copy(themeMode = normalized))
     }
 
     fun setAppLanguage(lang: String) {

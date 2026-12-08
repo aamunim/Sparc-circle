@@ -60,7 +60,8 @@ class MainActivity : ComponentActivity() {
             SparcTheme(
                 visualTheme = state.visualTheme,
                 accentPreset = state.uiCustomization.accentPreset,
-                appLanguage = state.appLanguage
+                appLanguage = state.appLanguage,
+                themeMode = state.uiCustomization.themeMode
             ) {
                 when {
                     showSplash -> SparcAnimatedSplashScreen(

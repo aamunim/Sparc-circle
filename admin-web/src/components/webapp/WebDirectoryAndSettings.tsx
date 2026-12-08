@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   BookOpenCheck,
   Copy,
@@ -14,13 +14,14 @@ import {
   Users,
 } from "lucide-react";
 import { friendlyError, ROLE_LABELS, server, shortDate } from "@/lib/server";
+import { useThemePref } from "@/lib/theme";
 import type {
   AppLang,
   ReaderPaper,
   WebMessage,
   WebProfile,
 } from "@/lib/webappData";
-import { Btn, Card, Empty, Pill, inputCls } from "@/components/ui";
+import { Btn, Card, Empty, Pill, inputCls, SegmentedPills } from "@/components/ui";
 
 interface Props {
   lang: AppLang;
@@ -33,6 +34,7 @@ interface Props {
   profiles: WebProfile[];
   messages: WebMessage[];
   initialSubTab?: "directory" | "profile" | "settings";
+  hideSubNav?: boolean;
   notify: (msg: string, tone?: "ok" | "err") => void;
   onRefresh: () => void;
   onSignOut: () => void;
@@ -49,11 +51,16 @@ export default function WebDirectoryAndSettings({
   profiles,
   messages,
   initialSubTab = "directory",
+  hideSubNav = false,
   notify,
   onRefresh,
   onSignOut,
 }: Props) {
   const [subTab, setSubTab] = useState<"directory" | "profile" | "settings">(initialSubTab);
+  useEffect(() => {
+    setSubTab(initialSubTab);
+  }, [initialSubTab]);
+  const { pref: themePref, setPref: setThemePref } = useThemePref();
 
   // Directory & Messaging
   const [search, setSearch] = useState("");
@@ -218,37 +225,17 @@ export default function WebDirectoryAndSettings({
 
   return (
     <div className="space-y-5">
-      <Card className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex flex-wrap rounded-xl bg-slate-100 p-1 text-xs font-semibold gap-1">
-          <button
-            type="button"
-            onClick={() => setSubTab("directory")}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg cursor-pointer ${
-              subTab === "directory" ? "bg-white text-[#0F5132] shadow-sm font-bold" : "text-slate-600"
-            }`}
-          >
-            <Users className="w-4 h-4" /> গবেষক ও মেন্টর ডিরেক্টরি
-          </button>
-          <button
-            type="button"
-            onClick={() => setSubTab("profile")}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg cursor-pointer ${
-              subTab === "profile" ? "bg-white text-[#0F5132] shadow-sm font-bold" : "text-slate-600"
-            }`}
-          >
-            <UserCheck className="w-4 h-4" /> আমার একাডেমিক প্রোফাইল
-          </button>
-          <button
-            type="button"
-            onClick={() => setSubTab("settings")}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg cursor-pointer ${
-              subTab === "settings" ? "bg-white text-[#0F5132] shadow-sm font-bold" : "text-slate-600"
-            }`}
-          >
-            <Settings className="w-4 h-4" /> সেটিংস, পাসওয়ার্ড ও নীতিমালা
-          </button>
-        </div>
-      </Card>
+      {!hideSubNav && (
+        <SegmentedPills
+          value={subTab}
+          onChange={setSubTab}
+          options={[
+            { key: "directory", label: lang === "bn" ? "ডিরেক্টরি ও বার্তা" : "Directory & Inbox", icon: Users },
+            { key: "profile", label: lang === "bn" ? "আমার প্রোফাইল" : "My Profile", icon: UserCheck },
+            { key: "settings", label: lang === "bn" ? "সেটিংস ও পাসওয়ার্ড" : "Settings & Security", icon: Settings },
+          ]}
+        />
+      )}
 
       {/* =====================================================================
           SUB-TAB 1: RESEARCHER & MENTOR DIRECTORY + DIRECT INBOX
@@ -516,20 +503,39 @@ export default function WebDirectoryAndSettings({
       {subTab === "settings" && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
           <div className="space-y-4">
-            <Card className="space-y-3">
-              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
-                <BookOpenCheck className="w-4 h-4 text-[#0F5132]" /> ভাষা ও পাঠ-স্বাচ্ছন্দ্য (Reader Preferences)
+            <Card className="space-y-4">
+              <h3 className="text-sm font-bold text-ink flex items-center gap-1.5">
+                <BookOpenCheck className="w-4 h-4 text-brand" />{" "}
+                {lang === "bn" ? "থিম, ভাষা ও পাঠ-স্বাচ্ছন্দ্য" : "Theme, Language & Reader"}
               </h3>
               <div className="space-y-2 text-xs">
-                <label className="font-semibold text-slate-700 block">ইন্টারফেস ভাষা</label>
-                <div className="flex gap-2">
-                  <Btn variant={lang === "bn" ? "primary" : "ghost"} onClick={() => onChangeLang("bn")}>
-                    বাংলা
-                  </Btn>
-                  <Btn variant={lang === "en" ? "primary" : "ghost"} onClick={() => onChangeLang("en")}>
-                    English
-                  </Btn>
-                </div>
+                <label className="font-semibold text-ink block">
+                  {lang === "bn" ? "অ্যাপিয়ারেন্স / ডার্ক মোড" : "Appearance / Theme Mode"}
+                </label>
+                <SegmentedPills
+                  size="sm"
+                  value={themePref}
+                  onChange={setThemePref}
+                  options={[
+                    { key: "light", label: lang === "bn" ? "লাইট" : "Light" },
+                    { key: "dark", label: lang === "bn" ? "ডার্ক" : "Dark" },
+                    { key: "system", label: lang === "bn" ? "সিস্টেম" : "System" },
+                  ]}
+                />
+              </div>
+              <div className="space-y-2 text-xs">
+                <label className="font-semibold text-ink block">
+                  {lang === "bn" ? "ইন্টারফেস ভাষা" : "Interface Language"}
+                </label>
+                <SegmentedPills
+                  size="sm"
+                  value={lang}
+                  onChange={onChangeLang}
+                  options={[
+                    { key: "en", label: "English" },
+                    { key: "bn", label: "বাংলা" },
+                  ]}
+                />
               </div>
 
               <div className="space-y-2 text-xs pt-2">

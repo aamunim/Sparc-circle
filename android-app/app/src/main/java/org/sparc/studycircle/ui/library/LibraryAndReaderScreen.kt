@@ -47,6 +47,7 @@ import org.sparc.studycircle.core.model.BookItem
 import org.sparc.studycircle.core.model.ChapterType
 import org.sparc.studycircle.core.model.HighlightVisibility
 import org.sparc.studycircle.core.model.ReaderPaperTheme
+import androidx.activity.compose.BackHandler
 import org.sparc.studycircle.core.theme.LocalAppLanguage
 import org.sparc.studycircle.core.theme.LocalSparcPalette
 import org.sparc.studycircle.core.theme.tr
@@ -58,11 +59,29 @@ fun LibraryAndReaderScreen(
     state: SparcAppState,
     repository: SparcRepository,
     initialSubTab: Int = 0,
+    initialBookId: String? = null,
+    onImmersiveModeChange: (Boolean) -> Unit = {},
     onOpenCircleHub: () -> Unit = {}
 ) {
     var subTab by remember(initialSubTab) { mutableIntStateOf(initialSubTab) }
-    var selectedBookId by remember { mutableStateOf(state.books.firstOrNull()?.id.orEmpty()) }
+    var selectedBookId by remember { mutableStateOf(initialBookId?.takeIf { it.isNotBlank() } ?: state.books.firstOrNull()?.id.orEmpty()) }
     val selectedBook = state.books.find { it.id == selectedBookId } ?: state.books.firstOrNull()
+
+    LaunchedEffect(initialBookId) {
+        if (!initialBookId.isNullOrBlank()) {
+            selectedBookId = initialBookId
+            subTab = 1
+        }
+    }
+    LaunchedEffect(subTab) {
+        onImmersiveModeChange(subTab == 1)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onImmersiveModeChange(false) }
+    }
+    BackHandler(enabled = subTab == 1) {
+        subTab = 0
+    }
     var orderDialogBook by remember { mutableStateOf<BookItem?>(null) }
     var uploadSheetInitialBook by remember { mutableStateOf<BookItem?>(null) }
     var showUploadSheet by remember { mutableStateOf(false) }
@@ -73,15 +92,17 @@ fun LibraryAndReaderScreen(
     var circleInviteBook by remember { mutableStateOf<BookItem?>(null) }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
-            SparcSegmentedPills(
-                options = listOf(
-                    tr("ডিজিটাল লাইব্রেরি", "Digital Library"),
-                    tr("স্মার্ট রিডার ও কমফোর্ট", "Smart Reader & Comfort")
-                ),
-                selectedIndex = subTab,
-                onSelect = { subTab = it }
-            )
+        if (subTab == 0) {
+            Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                SparcSegmentedPills(
+                    options = listOf(
+                        tr("ডিজিটাল লাইব্রেরি", "Digital Library"),
+                        tr("স্মার্ট রিডার ও কমফোর্ট", "Smart Reader & Comfort")
+                    ),
+                    selectedIndex = subTab,
+                    onSelect = { subTab = it }
+                )
+            }
         }
 
         if (subTab == 0) {
@@ -111,6 +132,7 @@ fun LibraryAndReaderScreen(
                 state = state,
                 book = selectedBook,
                 repository = repository,
+                onBackToCatalog = { subTab = 0 },
                 onOpenCircleInvite = { circleInviteBook = selectedBook },
                 onOpenCloudUpload = {
                     uploadSheetInitialBook = selectedBook
@@ -498,6 +520,7 @@ private fun SmartPaperReaderView(
     state: SparcAppState,
     book: BookItem,
     repository: SparcRepository,
+    onBackToCatalog: () -> Unit = {},
     onOpenCircleInvite: () -> Unit,
     onOpenCloudUpload: () -> Unit,
     onOpenCurriculumBuilder: (Int) -> Unit,
@@ -570,9 +593,23 @@ private fun SmartPaperReaderView(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = p.cardAlt,
+                        border = BorderStroke(1.dp, p.border),
+                        modifier = Modifier.clickable { onBackToCatalog() }
+                    ) {
+                        Text(
+                            text = tr("← বই", "← Books"),
+                            color = p.text,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                        )
+                    }
                     LazyRow(
                         modifier = Modifier.weight(1f),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -656,41 +693,43 @@ private fun SmartPaperReaderView(
                     }
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = p.cardAlt,
-                        border = BorderStroke(1.dp, p.border),
-                        modifier = Modifier
-                            .weight(1f)
-                            .clickable { onOpenTemplateImport(chapter.chapterNo) }
-                    ) {
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 7.dp)) {
-                            Text(tr("📋 টেমপ্লেট ইমপোর্ট", "📋 Import Template"), color = p.text, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                if (state.currentUser.role.isMentorOrAdmin) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = p.cardAlt,
+                            border = BorderStroke(1.dp, p.border),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { onOpenTemplateImport(chapter.chapterNo) }
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 7.dp)) {
+                                Text(tr("📋 টেমপ্লেট ইমপোর্ট", "📋 Import Template"), color = p.text, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
                         }
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = p.cardAlt,
-                        border = BorderStroke(1.dp, p.border),
-                        modifier = Modifier
-                            .weight(0.85f)
-                            .clickable { onOpenCurriculumBuilder(chapter.chapterNo) }
-                    ) {
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 7.dp)) {
-                            Text(tr("✏️ অধ্যায় এডিট", "✏️ Edit Ch"), color = p.text, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = p.cardAlt,
+                            border = BorderStroke(1.dp, p.border),
+                            modifier = Modifier
+                                .weight(0.85f)
+                                .clickable { onOpenCurriculumBuilder(chapter.chapterNo) }
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 7.dp)) {
+                                Text(tr("✏️ অধ্যায় এডিট", "✏️ Edit Ch"), color = p.text, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
                         }
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = p.cardAlt,
-                        border = BorderStroke(1.dp, p.border),
-                        modifier = Modifier
-                            .weight(0.85f)
-                            .clickable { onOpenCloudUpload() }
-                    ) {
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 7.dp)) {
-                            Text("☁️ PDF/MP3", color = p.primary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = p.cardAlt,
+                            border = BorderStroke(1.dp, p.border),
+                            modifier = Modifier
+                                .weight(0.85f)
+                                .clickable { onOpenCloudUpload() }
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 7.dp)) {
+                                Text("☁️ PDF/MP3", color = p.primary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                 }

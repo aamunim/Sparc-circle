@@ -174,9 +174,11 @@ private fun serializeMatchingMap(items: List<Pair<String, String>>, map: Map<Str
 @Composable
 fun AssessmentAndSessionScreen(
     state: SparcAppState,
-    repository: SparcRepository
+    repository: SparcRepository,
+    initialSubTab: Int = 0,
+    subTabTriggerTick: Int = 0
 ) {
-    var subTab by remember { mutableIntStateOf(0) }
+    var subTab by remember(initialSubTab, subTabTriggerTick) { mutableIntStateOf(initialSubTab) }
     val context = LocalContext.current
     val p = LocalSparcPalette.current
 
@@ -278,21 +280,24 @@ fun AssessmentAndSessionScreen(
         (listOf(state.currentUser) + state.directoryMembers).associateBy { it.id }
     }
     val canManageCircle = SparcDomainEngine.canUserManageCircle(state.currentUser, circle)
+    val showMentorManage = canManageCircle || state.currentUser.role.isMentorOrAdmin
+    val maxSubTab = if (showMentorManage) 2 else 1
+    val safeSubTab = subTab.coerceIn(0, maxSubTab)
 
     Column(modifier = Modifier.fillMaxSize()) {
         Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
             SparcSegmentedPills(
-                options = listOf(
-                    tr("পাঠ অনুশীলনী", "Reading Practice"),
-                    tr("লাইভ সেশন", "Live Session"),
-                    tr("মেন্টর প্যানেল", "Mentor Panel")
-                ),
-                selectedIndex = subTab,
+                options = buildList {
+                    add(tr("পাঠ অনুশীলনী", "Reading Practice"))
+                    add(tr("লাইভ সেশন", "Live Session"))
+                    if (showMentorManage) add(tr("ম্যানেজ", "Manage"))
+                },
+                selectedIndex = safeSubTab,
                 onSelect = { subTab = it }
             )
         }
 
-        when (subTab) {
+        when (safeSubTab) {
             0 -> QuizAndCalibrationView(
                 state = state,
                 circle = circle,

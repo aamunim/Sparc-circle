@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.*
@@ -29,9 +30,11 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -71,14 +74,14 @@ fun SparcScholarlyCard(
     val p = LocalSparcPalette.current
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(if (compact) 18.dp else 22.dp),
+        shape = RoundedCornerShape(if (compact) 16.dp else SparcTokens.cardRadius),
         color = containerColor ?: p.card,
-        border = BorderStroke(1.dp, borderColor ?: p.border),
-        shadowElevation = if (p.isDark) 0.dp else 3.dp
+        border = BorderStroke(0.5.dp, borderColor ?: p.border),
+        shadowElevation = if (p.isDark) 0.dp else SparcTokens.softElevation
     ) {
         Column(
-            modifier = Modifier.padding(if (compact) 12.dp else 16.dp),
-            verticalArrangement = Arrangement.spacedBy(if (compact) 7.dp else 10.dp),
+            modifier = Modifier.padding(if (compact) 14.dp else SparcTokens.cardPadding),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 10.dp),
             content = content
         )
     }
@@ -526,3 +529,219 @@ fun SparcRoleBadgesRow(
         }
     }
 }
+
+// =============================================================================
+// SPARC v5.0 "Calm Academic Studio" Components
+// =============================================================================
+
+@Composable
+fun SparcV5HeroCard(
+    eyebrow: String?,
+    title: String,
+    subtitle: String?,
+    progressFraction: Float? = null,
+    ctaText: String,
+    onCtaClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val p = LocalSparcPalette.current
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
+        color = p.primary,
+        shadowElevation = if (p.isDark) 0.dp else 4.dp
+    ) {
+        Column(
+            modifier = Modifier.padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (!eyebrow.isNullOrBlank()) {
+                Text(
+                    text = eyebrow.uppercase(),
+                    color = Color.White.copy(alpha = 0.78f),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.6.sp
+                )
+            }
+            Text(
+                text = title,
+                color = Color.White,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                lineHeight = 24.sp
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    color = Color.White.copy(alpha = 0.85f),
+                    fontSize = 13.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (progressFraction != null) {
+                LinearProgressIndicator(
+                    progress = { progressFraction.coerceIn(0f, 1f) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(50)),
+                    color = Color(0xFFF59E0B),
+                    trackColor = Color.White.copy(alpha = 0.22f)
+                )
+            }
+            Spacer(Modifier.height(2.dp))
+            Button(
+                onClick = onCtaClick,
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color.White,
+                    contentColor = Color(0xFF0F5132)
+                ),
+                contentPadding = PaddingValues(vertical = 11.dp, horizontal = 18.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(text = ctaText, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+            }
+        }
+    }
+}
+
+@Composable
+fun SparcStatTile(
+    label: String,
+    value: String,
+    hint: String? = null,
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null
+) {
+    val p = LocalSparcPalette.current
+    Surface(
+        modifier = modifier.let { m -> if (onClick != null) m.clickable { onClick() } else m },
+        shape = RoundedCornerShape(SparcTokens.cardRadius),
+        color = p.card,
+        border = BorderStroke(0.5.dp, p.border),
+        shadowElevation = if (p.isDark) 0.dp else SparcTokens.softElevation
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = label,
+                fontSize = 11.5.sp,
+                color = p.muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = value,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold,
+                color = p.text
+            )
+            if (!hint.isNullOrBlank()) {
+                Text(
+                    text = hint,
+                    fontSize = 11.sp,
+                    color = p.muted,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun SparcListRowItem(
+    icon: ImageVector,
+    title: String,
+    subtitle: String? = null,
+    trailingText: String? = null,
+    isDanger: Boolean = false,
+    onClick: () -> Unit
+) {
+    val p = LocalSparcPalette.current
+    val tint = if (isDanger) Color(0xFFDC2626) else p.primary
+    val iconBg = if (isDanger) Color(0xFFDC2626).copy(alpha = 0.12f) else p.primarySoft
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onClick() }
+            .padding(horizontal = 14.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(iconBg),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                color = if (isDanger) Color(0xFFDC2626) else p.text,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    fontSize = 11.5.sp,
+                    color = p.muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        if (!trailingText.isNullOrBlank()) {
+            Text(
+                text = trailingText,
+                fontSize = 12.sp,
+                color = p.muted,
+                fontWeight = FontWeight.Medium
+            )
+        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = p.muted,
+            modifier = Modifier.size(18.dp)
+        )
+    }
+}
+
+@Composable
+fun SparcThemeModeSelector(
+    currentMode: String,
+    onSelectMode: (String) -> Unit
+) {
+    val options = listOf(
+        "LIGHT" to tr("লাইট", "Light"),
+        "DARK" to tr("ডার্ক", "Dark"),
+        "SYSTEM" to tr("সিস্টেম", "System")
+    )
+    val selectedIdx = options.indexOfFirst { it.first.equals(currentMode, ignoreCase = true) }
+        .let { if (it < 0) 2 else it }
+
+    SparcSegmentedPills(
+        options = options.map { it.second },
+        selectedIndex = selectedIdx,
+        onSelect = { idx -> onSelectMode(options[idx].first) }
+    )
+}
+

@@ -46,6 +46,67 @@ data class SparcPalette(
         get() = Brush.linearGradient(listOf(primary, primaryEnd))
 }
 
+// ── v5.0 "Calm Academic Studio" ───────────────────────────────────────────────
+val CalmStudioLightPalette = SparcPalette(
+    theme = SparcVisualTheme.CALM_STUDIO,
+    isDark = false,
+    useHeroHeader = false,
+    bg = Color(0xFFFAF8F5),
+    readerPaper = Color(0xFFFCFAF6),
+    card = Color(0xFFFFFFFF),
+    cardAlt = Color(0xFFF3F0EA),
+    border = Color(0xFFEAE6DF),
+    text = Color(0xFF1C1F1D),
+    muted = Color(0xFF6B6F6A),
+    primary = Color(0xFF0F5132),
+    primaryEnd = Color(0xFF166B43),
+    primarySoft = Color(0xFFE3F1E8),
+    primarySoftText = Color(0xFF0F5132),
+    accent = Color(0xFFD97706),
+    accentSoft = Color(0xFFFDF1DC),
+    accentText = Color(0xFF92400E),
+    dockBg = Color(0xFFFFFFFF),
+    dockBorder = Color(0xFFEAE6DF),
+    dockInactive = Color(0xFF7A7E78)
+)
+
+val CalmStudioDarkPalette = SparcPalette(
+    theme = SparcVisualTheme.CALM_STUDIO,
+    isDark = true,
+    useHeroHeader = false,
+    bg = Color(0xFF0E1116),
+    readerPaper = Color(0xFF12161C),
+    card = Color(0xFF161B22),
+    cardAlt = Color(0xFF1E252E),
+    border = Color(0xFF262D36),
+    text = Color(0xFFE8EAED),
+    muted = Color(0xFF9AA3AD),
+    primary = Color(0xFF34A86B),
+    primaryEnd = Color(0xFF2A8F5A),
+    primarySoft = Color(0xFF173626),
+    primarySoftText = Color(0xFF7FD3A4),
+    accent = Color(0xFFF2A33A),
+    accentSoft = Color(0xFF3A2A12),
+    accentText = Color(0xFFF7C77A),
+    dockBg = Color(0xFF161B22),
+    dockBorder = Color(0xFF262D36),
+    dockInactive = Color(0xFF8B949E)
+)
+
+/** v5 design tokens (shared radius / spacing). */
+object SparcTokens {
+    val cardRadius = androidx.compose.ui.unit.Dp(20f)
+    val screenPadding = androidx.compose.ui.unit.Dp(16f)
+    val cardPadding = androidx.compose.ui.unit.Dp(18f)
+    val softElevation = androidx.compose.ui.unit.Dp(1.5f)
+}
+
+enum class SparcThemeMode { LIGHT, DARK, SYSTEM;
+    companion object {
+        fun from(raw: String?): SparcThemeMode = entries.firstOrNull { it.name == raw } ?: SYSTEM
+    }
+}
+
 val CobaltSaasPalette = SparcPalette(
     theme = SparcVisualTheme.COBALT_SAAS,
     isDark = false,
@@ -117,12 +178,19 @@ val OceanHeroPalette = SparcPalette(
 
 fun paletteFor(
     theme: SparcVisualTheme,
-    accentPreset: org.sparc.studycircle.core.model.SparcAccentPreset? = null
+    accentPreset: org.sparc.studycircle.core.model.SparcAccentPreset? = null,
+    darkMode: Boolean = false
 ): SparcPalette {
-    val base = when (theme) {
-        SparcVisualTheme.COBALT_SAAS -> CobaltSaasPalette
-        SparcVisualTheme.MIDNIGHT_GLASS -> MidnightGlassPalette
-        SparcVisualTheme.OCEAN_HERO -> OceanHeroPalette
+    val base = when {
+        theme == SparcVisualTheme.MIDNIGHT_GLASS -> MidnightGlassPalette
+        // Dark mode: every light theme falls back to the calm dark studio palette
+        darkMode -> CalmStudioDarkPalette
+        else -> when (theme) {
+            SparcVisualTheme.CALM_STUDIO -> CalmStudioLightPalette
+            SparcVisualTheme.COBALT_SAAS -> CobaltSaasPalette
+            SparcVisualTheme.OCEAN_HERO -> OceanHeroPalette
+            SparcVisualTheme.MIDNIGHT_GLASS -> MidnightGlassPalette
+        }
     }
     if (accentPreset == null) return base
     return base.copy(
@@ -133,8 +201,8 @@ fun paletteFor(
     )
 }
 
-val LocalSparcPalette = staticCompositionLocalOf { CobaltSaasPalette }
-val LocalAppLanguage = staticCompositionLocalOf { "bn" }
+val LocalSparcPalette = staticCompositionLocalOf { CalmStudioLightPalette }
+val LocalAppLanguage = staticCompositionLocalOf { "en" }
 
 @Composable
 fun tr(bn: String, en: String): String =
@@ -255,14 +323,31 @@ private val SparcTypography = Typography(
     )
 )
 
+private val SparcShapes = androidx.compose.material3.Shapes(
+    extraSmall = androidx.compose.foundation.shape.RoundedCornerShape(8f.toDpCompat()),
+    small = androidx.compose.foundation.shape.RoundedCornerShape(12f.toDpCompat()),
+    medium = androidx.compose.foundation.shape.RoundedCornerShape(16f.toDpCompat()),
+    large = androidx.compose.foundation.shape.RoundedCornerShape(20f.toDpCompat()),
+    extraLarge = androidx.compose.foundation.shape.RoundedCornerShape(28f.toDpCompat())
+)
+
+private fun Float.toDpCompat() = androidx.compose.ui.unit.Dp(this)
+
 @Composable
 fun SparcTheme(
-    visualTheme: SparcVisualTheme = SparcVisualTheme.COBALT_SAAS,
+    visualTheme: SparcVisualTheme = SparcVisualTheme.CALM_STUDIO,
     accentPreset: org.sparc.studycircle.core.model.SparcAccentPreset? = null,
-    appLanguage: String = "bn",
+    appLanguage: String = "en",
+    themeMode: String = SparcThemeMode.SYSTEM.name,
     content: @Composable () -> Unit
 ) {
-    val palette = paletteFor(visualTheme, accentPreset)
+    val systemDark = androidx.compose.foundation.isSystemInDarkTheme()
+    val darkMode = when (SparcThemeMode.from(themeMode)) {
+        SparcThemeMode.LIGHT -> false
+        SparcThemeMode.DARK -> true
+        SparcThemeMode.SYSTEM -> systemDark
+    }
+    val palette = paletteFor(visualTheme, accentPreset, darkMode)
     val colorScheme = if (palette.isDark) {
         darkColorScheme(
             primary = palette.primary,
@@ -279,6 +364,7 @@ fun SparcTheme(
             surfaceVariant = palette.cardAlt,
             onSurfaceVariant = palette.muted,
             outline = palette.border,
+            outlineVariant = palette.border,
             error = SparcCrimson
         )
     } else {
@@ -297,6 +383,7 @@ fun SparcTheme(
             surfaceVariant = palette.cardAlt,
             onSurfaceVariant = palette.muted,
             outline = palette.border,
+            outlineVariant = palette.border,
             error = SparcCrimson
         )
     }
@@ -306,7 +393,7 @@ fun SparcTheme(
         SideEffect {
             val window = (view.context as? Activity)?.window ?: return@SideEffect
             @Suppress("DEPRECATION")
-            window.statusBarColor = if (palette.useHeroHeader) palette.primary.toArgb() else palette.card.toArgb()
+            window.statusBarColor = if (palette.useHeroHeader) palette.primary.toArgb() else palette.bg.toArgb()
             WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars =
                 !palette.isDark && !palette.useHeroHeader
         }
@@ -319,6 +406,7 @@ fun SparcTheme(
         MaterialTheme(
             colorScheme = colorScheme,
             typography = SparcTypography,
+            shapes = SparcShapes,
             content = content
         )
     }

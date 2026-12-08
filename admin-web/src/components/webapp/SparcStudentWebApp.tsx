@@ -3,25 +3,24 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
   BookOpen,
+  Calendar,
   ClipboardCheck,
   Compass,
   Download,
-  Flame,
   LogIn,
   LogOut,
-  Megaphone,
+  Moon,
   RefreshCw,
   ShieldCheck,
-  Sparkles,
-  Users,
-  Wallet,
+  Sun,
+  User,
 } from "lucide-react";
 import {
   friendlyError,
   getServer,
-  LATEST_APK_URL,
   type PortalMe,
 } from "@/lib/server";
+import { DEFAULT_LANG, loadLang, saveLang, useThemePref } from "@/lib/theme";
 import {
   DEFAULT_CUSTOMIZATION,
   loadFullWebWorkspace,
@@ -32,13 +31,13 @@ import {
   type WebWorkspaceSnapshot,
 } from "@/lib/webappData";
 import { Btn, ErrorBox, Loading } from "@/components/ui";
+import WebToday from "@/components/webapp/WebToday";
 import WebLibraryReader from "@/components/webapp/WebLibraryReader";
 import WebCircleHub from "@/components/webapp/WebCircleHub";
 import WebPracticeAndLive from "@/components/webapp/WebPracticeAndLive";
-import WebPublishAndWallet from "@/components/webapp/WebPublishAndWallet";
-import WebDirectoryAndSettings from "@/components/webapp/WebDirectoryAndSettings";
+import WebMeHub, { type MeSubView } from "@/components/webapp/WebMeHub";
 
-export type StudentModuleKey = "library" | "circle" | "practice" | "publish" | "directory";
+export type StudentModuleKey = "today" | "read" | "circle" | "practice" | "me";
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -57,47 +56,15 @@ interface Props {
 const MODULES: {
   key: StudentModuleKey;
   bn: string;
-  shortBn: string;
   en: string;
   icon: React.ElementType;
   guestAllowed?: boolean;
 }[] = [
-  {
-    key: "library",
-    bn: "লাইব্রেরি ও স্মার্ট রিডার",
-    shortBn: "লাইব্রেরি",
-    en: "Library & Reader",
-    icon: BookOpen,
-    guestAllowed: true,
-  },
-  {
-    key: "circle",
-    bn: "স্টাডি সার্কেল ও বিতর্ক",
-    shortBn: "সার্কেল",
-    en: "Study Circle",
-    icon: Compass,
-  },
-  {
-    key: "practice",
-    bn: "অনুশীলন, কুইজ ও লাইভ রুম",
-    shortBn: "অনুশীলন",
-    en: "Practice & Live",
-    icon: ClipboardCheck,
-  },
-  {
-    key: "publish",
-    bn: "গবেষণা, ওয়ালেট ও সার্টিফিকেট",
-    shortBn: "গবেষণা",
-    en: "Research & Wallet",
-    icon: Sparkles,
-  },
-  {
-    key: "directory",
-    bn: "ডিরেক্টরি, প্রোফাইল ও সেটিংস",
-    shortBn: "প্রোফাইল",
-    en: "Directory & Settings",
-    icon: Users,
-  },
+  { key: "today", bn: "আজ", en: "Today", icon: Calendar },
+  { key: "read", bn: "পড়ুন", en: "Read", icon: BookOpen, guestAllowed: true },
+  { key: "circle", bn: "সার্কেল", en: "Circle", icon: Compass },
+  { key: "practice", bn: "অনুশীলন", en: "Practice", icon: ClipboardCheck },
+  { key: "me", bn: "আমি", en: "Me", icon: User },
 ];
 
 export default function SparcStudentWebApp({
@@ -108,8 +75,12 @@ export default function SparcStudentWebApp({
   onRequireSignIn,
   onSwitchToAdminPortal,
 }: Props) {
-  const [activeModule, setActiveModule] = useState<StudentModuleKey>("library");
-  const [lang, setLang] = useState<AppLang>("bn");
+  const [activeModule, setActiveModule] = useState<StudentModuleKey>(
+    isGuest ? "read" : "today"
+  );
+  const [lang, setLangState] = useState<AppLang>(DEFAULT_LANG);
+  const { isDark, toggle: toggleTheme } = useThemePref();
+
   const [paper, setPaper] = useState<ReaderPaper>("sepia");
   const [fontSize, setFontSize] = useState<number>(18);
 
@@ -122,11 +93,18 @@ export default function SparcStudentWebApp({
   const [selectedChapterNo, setSelectedChapterNo] = useState<number>(1);
   const [activeCircleId, setActiveCircleId] = useState<string>("");
 
+  // Deep-link triggers into child modules
+  const [openReaderTick, setOpenReaderTick] = useState(0);
+  const [isReaderImmersive, setIsReaderImmersive] = useState(false);
+  const [practiceSubRequest, setPracticeSubRequest] = useState<"practice" | "live">("practice");
+  const [meSubRequest, setMeSubRequest] = useState<MeSubView>("hub");
+
   // PWA Install Prompt capture
   const [installEvent, setInstallEvent] = useState<BeforeInstallPromptEvent | null>(null);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
+    setLangState(loadLang());
     const savedPaper = window.localStorage.getItem("sparc.web.paper") as ReaderPaper | null;
     if (savedPaper && ["white", "sepia", "mint", "night"].includes(savedPaper)) {
       setPaper(savedPaper);
@@ -140,6 +118,11 @@ export default function SparcStudentWebApp({
     };
     window.addEventListener("beforeinstallprompt", onPrompt);
     return () => window.removeEventListener("beforeinstallprompt", onPrompt);
+  }, []);
+
+  const setLang = useCallback((next: AppLang) => {
+    setLangState(next);
+    saveLang(next);
   }, []);
 
   // Instant 0ms Cache Hydration on App Open before network roundtrip completes
@@ -175,9 +158,9 @@ export default function SparcStudentWebApp({
           customization: guest.customization,
           meProfile: {
             id: "guest",
-            name: "অতিথি পাঠক",
+            name: lang === "bn" ? "অতিথি পাঠক" : "Guest Reader",
             email: "",
-            department: "গেস্ট প্রিভিউ",
+            department: lang === "bn" ? "গেস্ট প্রিভিউ" : "Guest Preview",
             institution: "",
             bio: "",
             dailyGoalMinutes: 30,
@@ -228,13 +211,13 @@ export default function SparcStudentWebApp({
     } finally {
       setLoading(false);
     }
-  }, [isGuest, me]);
+  }, [isGuest, me, lang]);
 
   useEffect(() => {
     loadData();
   }, [loadData]);
 
-  // True Real-Time WebSocket Push + Tab Focus Auto-Sync
+  // Real-time WebSocket Push + Tab Focus Auto-Sync
   useEffect(() => {
     const sb = getServer();
     if (!sb || isGuest || !me) return;
@@ -270,13 +253,50 @@ export default function SparcStudentWebApp({
     };
   }, [isGuest, me, loadData]);
 
-  const selectModule = (key: StudentModuleKey) => {
-    if (isGuest && key !== "library") {
-      onRequireSignIn();
-      return;
-    }
-    setActiveModule(key);
-  };
+  const selectModule = useCallback(
+    (key: StudentModuleKey) => {
+      if (isGuest && key !== "read") {
+        onRequireSignIn();
+        return;
+      }
+      if (key === "me") setMeSubRequest("hub");
+      if (key !== "read") setIsReaderImmersive(false);
+      setActiveModule(key);
+    },
+    [isGuest, onRequireSignIn]
+  );
+
+  const handleContinueReading = useCallback(
+    (bookId: string, chapterNo: number) => {
+      setSelectedBookId(bookId);
+      setSelectedChapterNo(chapterNo);
+      setOpenReaderTick((t) => t + 1);
+      setActiveModule("read");
+    },
+    []
+  );
+
+  const handleJumpLegacyOrSub = useCallback(
+    (dest: "circle" | "practice" | "publish" | "read" | "me", sub?: string) => {
+      if (dest === "publish") {
+        setMeSubRequest("writing");
+        selectModule("me");
+        return;
+      }
+      if (dest === "me") {
+        setMeSubRequest((sub as MeSubView) || "hub");
+        selectModule("me");
+        return;
+      }
+      if (dest === "practice") {
+        setPracticeSubRequest(sub === "live" ? "live" : "practice");
+        selectModule("practice");
+        return;
+      }
+      selectModule(dest);
+    },
+    [selectModule]
+  );
 
   const triggerPwaInstall = async () => {
     if (!installEvent) return;
@@ -286,134 +306,37 @@ export default function SparcStudentWebApp({
 
   const cust = snapshot?.customization ?? DEFAULT_CUSTOMIZATION;
   const canOpenAdmin = Boolean(me && me.access !== "none" && onSwitchToAdminPortal);
+  const isBn = lang === "bn";
+  const currentMeta = MODULES.find((m) => m.key === activeModule) ?? MODULES[0];
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#F8F7F4] text-slate-900 pb-16 lg:pb-0">
-      {/* Top Unified Header */}
-      <header className="bg-[#0F5132] text-white sticky top-0 z-30 shadow">
-        <div className="max-w-7xl mx-auto px-4 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-amber-400 text-slate-950 font-extrabold flex items-center justify-center shadow-xs">
-              📖
+    <div className="min-h-screen flex flex-col lg:flex-row bg-paper text-ink">
+      {/* Desktop Slim Left Sidebar */}
+      <aside className="hidden lg:flex w-60 shrink-0 sticky top-0 h-screen bg-surface border-r border-line p-4 flex-col justify-between">
+        <div className="space-y-6">
+          {/* Brand Logo */}
+          <div className="flex items-center gap-2.5 px-2 pt-1">
+            <div className="w-8 h-8 rounded-xl bg-brand text-brand-on font-bold flex items-center justify-center text-sm shadow-xs">
+              S
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h1 className="text-base sm:text-lg font-bold tracking-tight">{cust.appTitle}</h1>
-                <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-950/60 text-amber-300 border border-amber-300/30">
-                  <span
-                    className={`w-1.5 h-1.5 rounded-full ${
-                      liveSocketReady ? "bg-emerald-400 animate-pulse" : "bg-amber-300"
-                    }`}
-                  />
-                  {liveSocketReady ? "Live Sync" : "Web App"}
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <span className="text-sm font-semibold text-ink truncate">
+                  {cust.appTitle || "SPARC"}
                 </span>
+                <span
+                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                    liveSocketReady ? "bg-brand animate-pulse" : "bg-gold"
+                  }`}
+                  title={liveSocketReady ? "Live Sync" : "Connected"}
+                />
               </div>
-              <p className="text-[11px] text-emerald-100 hidden sm:block">
-                {lang === "bn" ? cust.taglineBn : cust.taglineEn}
-              </p>
+              <p className="text-[11px] text-muted truncate">Calm Study Studio</p>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {/* Streak & Wallet pills when signed in */}
-            {!isGuest && snapshot && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => selectModule("publish")}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-950/50 hover:bg-emerald-950 text-xs font-semibold cursor-pointer"
-                  title="পাঠ স্ট্রিক ও পয়েন্ট"
-                >
-                  <Flame className="w-3.5 h-3.5 text-amber-300" />
-                  <span>{snapshot.meProfile.streakDays}d</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => selectModule("publish")}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-950/50 hover:bg-emerald-950 text-xs font-semibold cursor-pointer"
-                  title="ক্রেডিট ওয়ালেট"
-                >
-                  <Wallet className="w-3.5 h-3.5 text-amber-300" />
-                  <span>৳{snapshot.meProfile.walletBalance.toFixed(0)}</span>
-                </button>
-              </>
-            )}
-
-            {/* Language Switch */}
-            <button
-              type="button"
-              onClick={() => setLang((l) => (l === "bn" ? "en" : "bn"))}
-              className="px-2.5 py-1 rounded-lg bg-emerald-950/50 hover:bg-emerald-950 text-xs font-bold cursor-pointer"
-            >
-              {lang === "bn" ? "EN" : "বাংলা"}
-            </button>
-
-            {/* Refresh */}
-            <button
-              type="button"
-              onClick={loadData}
-              className="p-1.5 rounded-lg bg-emerald-950/50 hover:bg-emerald-950 cursor-pointer"
-              title="সিঙ্ক ও রিফ্রেশ করুন"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
-            </button>
-
-            {/* 1-Click Switch to Admin/Mentor Portal for privileged roles */}
-            {canOpenAdmin && (
-              <button
-                type="button"
-                onClick={onSwitchToAdminPortal}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold shadow-xs cursor-pointer"
-              >
-                <ShieldCheck className="w-4 h-4" /> অ্যাডমিন প্যানেল ⇄
-              </button>
-            )}
-
-            {/* PWA Install Button when supported */}
-            {installEvent && (
-              <button
-                type="button"
-                onClick={triggerPwaInstall}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white text-[#0F5132] text-xs font-bold cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5" /> ইনস্টল অ্যাপ
-              </button>
-            )}
-
-            {isGuest ? (
-              <Btn variant="amber" onClick={onRequireSignIn}>
-                <LogIn className="w-3.5 h-3.5 mr-1" /> সাইন ইন / রেজিস্ট্রেশন
-              </Btn>
-            ) : (
-              <button
-                type="button"
-                onClick={onSignOut}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-950/60 hover:bg-emerald-950 text-xs font-semibold cursor-pointer"
-              >
-                <LogOut className="w-3.5 h-3.5" /> সাইন আউট
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Optional Live Announcement Banner */}
-        {cust.showAnnouncement && (cust.announcementBn || cust.announcementEn) && (
-          <div className="bg-emerald-950/80 border-t border-emerald-800/70 px-4 py-1.5 text-[11px] text-emerald-100">
-            <div className="max-w-7xl mx-auto flex items-center gap-2">
-              <Megaphone className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-              <span className="truncate">
-                {lang === "bn" ? cust.announcementBn : cust.announcementEn || cust.announcementBn}
-              </span>
-            </div>
-          </div>
-        )}
-      </header>
-
-      {/* Main Responsive Body: Desktop Left Sidebar + Content */}
-      <div className="max-w-7xl mx-auto w-full px-3 sm:px-4 py-5 flex-1 grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* Desktop Left Navigation Rail */}
-        <aside className="hidden lg:flex lg:col-span-3 xl:col-span-2 flex-col gap-1.5 sticky top-24">
-          <div className="bg-white rounded-2xl border border-slate-200/90 p-2.5 shadow-xs space-y-1">
+          {/* Primary 5-Destination Nav */}
+          <nav className="space-y-1">
             {MODULES.map((m) => {
               const Icon = m.icon;
               const active = activeModule === m.key;
@@ -423,45 +346,191 @@ export default function SparcStudentWebApp({
                   key={m.key}
                   type="button"
                   onClick={() => selectModule(m.key)}
-                  className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold text-left transition cursor-pointer ${
+                  className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium text-left transition cursor-pointer ${
                     active
-                      ? "bg-[#0F5132] text-white font-bold shadow-xs"
+                      ? "bg-brand-soft text-brand font-semibold"
                       : locked
-                      ? "text-slate-400 hover:bg-slate-50"
-                      : "text-slate-700 hover:bg-emerald-50 hover:text-[#0F5132]"
+                      ? "text-muted/60 hover:bg-surface-2"
+                      : "text-ink/80 hover:bg-surface-2 hover:text-ink"
                   }`}
                 >
                   <Icon className="w-4 h-4 shrink-0" />
-                  <span className="leading-snug">{lang === "bn" ? m.bn : m.en}</span>
+                  <span>{isBn ? m.bn : m.en}</span>
                 </button>
               );
             })}
-          </div>
+          </nav>
 
-          <div className="bg-white rounded-2xl border border-slate-200/90 p-3.5 shadow-xs space-y-2 text-xs">
-            <p className="font-bold text-slate-800">📱 মোবাইল ও পিসি সিঙ্ক</p>
-            <p className="text-[11px] text-slate-600 leading-relaxed">
-              ওয়েবে যা পড়বেন বা লিখবেন, তা একই ইমেইলে লগইন করা অ্যান্ড্রয়েড অ্যাপেও তাৎক্ষণিক সিঙ্ক থাকবে।
-            </p>
-            <a
-              href={LATEST_APK_URL}
-              target="_blank"
-              rel="noreferrer"
-              className="block text-center py-1.5 px-2.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-[11px]"
+          {/* Mentor / Admin Switcher */}
+          {canOpenAdmin && (
+            <div className="pt-3 border-t border-line">
+              <button
+                type="button"
+                onClick={onSwitchToAdminPortal}
+                className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold text-gold bg-gold-soft hover:opacity-90 transition cursor-pointer"
+              >
+                <ShieldCheck className="w-4 h-4 shrink-0" />
+                <span>{isBn ? "ম্যানেজ (অ্যাডমিন/মেন্টর)" : "Manage (Mentor)"}</span>
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Sidebar Footer: Quick Controls & User */}
+        <div className="space-y-3 pt-3 border-t border-line">
+          {installEvent && (
+            <button
+              type="button"
+              onClick={triggerPwaInstall}
+              className="w-full flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-brand text-brand-on text-xs font-semibold cursor-pointer"
             >
-              অ্যান্ড্রয়েড APK ডাউনলোড
-            </a>
-          </div>
-        </aside>
+              <Download className="w-3.5 h-3.5" />
+              {isBn ? "অ্যাপ ইনস্টল" : "Install App"}
+            </button>
+          )}
 
-        {/* Active Module Workspace */}
-        <main className="lg:col-span-9 xl:col-span-10 min-w-0">
+          <div className="flex items-center justify-between gap-1 px-1">
+            <button
+              type="button"
+              onClick={toggleTheme}
+              className="p-2 rounded-lg text-muted hover:text-ink hover:bg-surface-2 cursor-pointer"
+              title={isBn ? "ডার্ক/লাইট মোড" : "Toggle theme"}
+            >
+              {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => setLang(lang === "en" ? "bn" : "en")}
+              className="px-2.5 py-1 rounded-lg text-xs font-semibold text-muted hover:text-ink hover:bg-surface-2 cursor-pointer"
+              title={isBn ? "ভাষা বদলান" : "Switch language"}
+            >
+              {lang === "en" ? "বাংলা" : "EN"}
+            </button>
+            <button
+              type="button"
+              onClick={loadData}
+              className="p-2 rounded-lg text-muted hover:text-ink hover:bg-surface-2 cursor-pointer"
+              title={isBn ? "সিঙ্ক করুন" : "Sync"}
+            >
+              <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
+            </button>
+            {!isGuest && (
+              <button
+                type="button"
+                onClick={onSignOut}
+                className="p-2 rounded-lg text-muted hover:text-danger hover:bg-surface-2 cursor-pointer"
+                title={isBn ? "সাইন আউট" : "Sign Out"}
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+
+          {isGuest ? (
+            <Btn onClick={onRequireSignIn} className="w-full justify-center">
+              <LogIn className="w-3.5 h-3.5" /> {isBn ? "সাইন ইন" : "Sign In"}
+            </Btn>
+          ) : (
+            snapshot && (
+              <button
+                type="button"
+                onClick={() => selectModule("me")}
+                className="w-full flex items-center gap-2.5 p-2 rounded-xl hover:bg-surface-2 transition text-left cursor-pointer"
+              >
+                <div className="w-8 h-8 rounded-full bg-brand-soft text-brand font-bold text-xs flex items-center justify-center shrink-0">
+                  {(snapshot.meProfile.name || "S").slice(0, 1).toUpperCase()}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-semibold text-ink truncate">
+                    {snapshot.meProfile.name}
+                  </p>
+                  <p className="text-[11px] text-muted truncate">
+                    {snapshot.meProfile.streakDays}d · ৳{snapshot.meProfile.walletBalance.toFixed(0)}
+                  </p>
+                </div>
+              </button>
+            )
+          )}
+        </div>
+      </aside>
+
+      {/* Main Column */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        {/* Minimal Mobile Top Bar */}
+        {!(isReaderImmersive && activeModule === "read") && (
+          <header className="lg:hidden sticky top-0 z-20 bg-surface/90 backdrop-blur border-b border-line px-4 py-2.5 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="w-7 h-7 rounded-lg bg-brand text-brand-on font-bold flex items-center justify-center text-xs shrink-0">
+                S
+              </div>
+              <span className="text-sm font-semibold text-ink truncate">
+                {isBn ? currentMeta.bn : currentMeta.en}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              {canOpenAdmin && (
+                <button
+                  type="button"
+                  onClick={onSwitchToAdminPortal}
+                  className="px-2.5 py-1 rounded-full bg-gold-soft text-gold text-[11px] font-semibold cursor-pointer"
+                >
+                  {isBn ? "অ্যাডমিন" : "Admin"}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={toggleTheme}
+                className="p-1.5 rounded-full text-muted hover:text-ink cursor-pointer"
+                aria-label="Toggle theme"
+              >
+                {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => setLang(lang === "en" ? "bn" : "en")}
+                className="px-2 py-1 rounded-full bg-surface-2 text-[11px] font-semibold text-ink cursor-pointer"
+              >
+                {lang === "en" ? "বাংলা" : "EN"}
+              </button>
+              <button
+                type="button"
+                onClick={loadData}
+                className="p-1.5 rounded-full text-muted hover:text-ink cursor-pointer"
+                aria-label="Sync"
+              >
+                <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
+              </button>
+              {isGuest && (
+                <Btn onClick={onRequireSignIn}>{isBn ? "সাইন ইন" : "Sign In"}</Btn>
+              )}
+            </div>
+          </header>
+        )}
+
+        {/* Spacious Main Canvas */}
+        <main
+          className={`flex-1 w-full px-4 sm:px-6 lg:px-10 py-6 ${
+            isReaderImmersive && activeModule === "read" ? "" : "pb-24 lg:pb-10"
+          }`}
+        >
           <ErrorBox message={err} />
           {loading && !snapshot ? (
             <Loading />
           ) : snapshot ? (
             <>
-              {activeModule === "library" && (
+              {!isGuest && activeModule === "today" && (
+                <WebToday
+                  lang={lang}
+                  isGuest={isGuest}
+                  snapshot={snapshot}
+                  selectedBookId={selectedBookId}
+                  activeCircleId={activeCircleId}
+                  onContinueReading={handleContinueReading}
+                  onNavigate={(tab, sub) => handleJumpLegacyOrSub(tab, sub)}
+                />
+              )}
+
+              {activeModule === "read" && (
                 <WebLibraryReader
                   lang={lang}
                   isGuest={isGuest}
@@ -483,15 +552,18 @@ export default function SparcStudentWebApp({
                   onSelectBookId={setSelectedBookId}
                   selectedChapterNo={selectedChapterNo}
                   onSelectChapterNo={setSelectedChapterNo}
+                  openReaderTick={openReaderTick}
+                  onImmersiveChange={setIsReaderImmersive}
                   notify={notify}
                   onRefresh={loadData}
                   onRequireSignIn={onRequireSignIn}
-                  onJumpToModule={(mod) => selectModule(mod)}
+                  onJumpToModule={(mod) => handleJumpLegacyOrSub(mod)}
                 />
               )}
 
               {!isGuest && activeModule === "circle" && (
                 <WebCircleHub
+                  lang={lang}
                   myUid={snapshot.meProfile.id}
                   myRole={snapshot.meProfile.role || snapshot.meProfile.baseRole}
                   profiles={snapshot.profiles}
@@ -516,6 +588,8 @@ export default function SparcStudentWebApp({
 
               {!isGuest && activeModule === "practice" && (
                 <WebPracticeAndLive
+                  lang={lang}
+                  initialSubTab={practiceSubRequest}
                   myUid={snapshot.meProfile.id}
                   myRole={snapshot.meProfile.role || snapshot.meProfile.baseRole}
                   myName={snapshot.meProfile.name}
@@ -540,36 +614,22 @@ export default function SparcStudentWebApp({
                 />
               )}
 
-              {!isGuest && activeModule === "publish" && (
-                <WebPublishAndWallet
-                  myProfile={snapshot.meProfile}
-                  profiles={snapshot.profiles}
-                  customization={snapshot.customization}
-                  books={snapshot.books}
-                  circles={snapshot.circles}
-                  activeCircleId={activeCircleId}
-                  onSelectCircleId={setActiveCircleId}
-                  selectedChapterNo={selectedChapterNo}
-                  onSelectChapterNo={setSelectedChapterNo}
-                  myProgress={snapshot.myProgress}
-                  walletTxs={snapshot.walletTxs}
-                  bookOrders={snapshot.bookOrders}
-                  notify={notify}
-                  onRefresh={loadData}
-                />
-              )}
-
-              {!isGuest && activeModule === "directory" && (
-                <WebDirectoryAndSettings
+              {!isGuest && activeModule === "me" && (
+                <WebMeHub
                   lang={lang}
                   onChangeLang={setLang}
                   paper={paper}
                   onChangePaper={handlePaperChange}
                   fontSize={fontSize}
                   onChangeFontSize={handleFontSizeChange}
-                  myProfile={snapshot.meProfile}
-                  profiles={snapshot.profiles}
-                  messages={snapshot.messages}
+                  snapshot={snapshot}
+                  activeCircleId={activeCircleId}
+                  onSelectCircleId={setActiveCircleId}
+                  selectedChapterNo={selectedChapterNo}
+                  onSelectChapterNo={setSelectedChapterNo}
+                  initialSubView={meSubRequest}
+                  canOpenAdmin={canOpenAdmin}
+                  onSwitchToAdminPortal={onSwitchToAdminPortal}
                   notify={notify}
                   onRefresh={loadData}
                   onSignOut={onSignOut}
@@ -580,26 +640,28 @@ export default function SparcStudentWebApp({
         </main>
       </div>
 
-      {/* Mobile / Tablet Bottom Capsule Navigation Dock */}
-      <nav className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur border-t border-slate-200 px-2 py-1.5 flex items-center justify-around shadow-lg">
-        {MODULES.map((m) => {
-          const Icon = m.icon;
-          const active = activeModule === m.key;
-          return (
-            <button
-              key={m.key}
-              type="button"
-              onClick={() => selectModule(m.key)}
-              className={`flex flex-col items-center gap-0.5 px-2.5 py-1 rounded-xl text-[10px] font-semibold transition cursor-pointer ${
-                active ? "bg-emerald-50 text-[#0F5132] font-bold" : "text-slate-500"
-              }`}
-            >
-              <Icon className="w-4 h-4" />
-              <span>{m.shortBn}</span>
-            </button>
-          );
-        })}
-      </nav>
+      {/* Mobile Bottom Navigation Dock (hidden during distraction-free reader) */}
+      {!(isReaderImmersive && activeModule === "read") && (
+        <nav className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-surface/95 backdrop-blur border-t border-line px-2 py-1.5 flex items-center justify-around shadow-lg">
+          {MODULES.map((m) => {
+            const Icon = m.icon;
+            const active = activeModule === m.key;
+            return (
+              <button
+                key={m.key}
+                type="button"
+                onClick={() => selectModule(m.key)}
+                className={`flex flex-col items-center gap-0.5 px-3 py-1 rounded-2xl text-[11px] font-medium transition cursor-pointer ${
+                  active ? "bg-brand-soft text-brand font-semibold" : "text-muted"
+                }`}
+              >
+                <Icon className="w-4 h-4" />
+                <span>{isBn ? m.bn : m.en}</span>
+              </button>
+            );
+          })}
+        </nav>
+      )}
     </div>
   );
 }

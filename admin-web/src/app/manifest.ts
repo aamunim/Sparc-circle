@@ -2,16 +2,16 @@ import type { MetadataRoute } from "next";
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
-    name: "SPARC Study Circle — একাডেমিক পাঠ ও গবেষণা প্ল্যাটফর্ম",
+    name: "SPARC Study Circle — Academic Reading & Research Studio",
     short_name: "SPARC Circle",
     description:
-      "বই পড়তে পড়তে লেখা শেখা — দলগত একাডেমিক পাঠ, Read-Along অডিও, কুইজ ও গবেষণা প্রবন্ধ লেখার ওয়েব ও মোবাইল প্ল্যাটফর্ম।",
+      "Learn to write while you read — collaborative academic reading circles, read-along audio, exercises, live sessions & research publishing.",
     start_url: "/",
     display: "standalone",
-    background_color: "#F8F7F4",
+    background_color: "#FAF8F5",
     theme_color: "#0F5132",
     orientation: "portrait-primary",
-    lang: "bn",
+    lang: "en",
     icons: [
       {
         src: "/icon.svg",

@@ -8,6 +8,11 @@ enum class SparcVisualTheme(
     val subtitleBn: String,
     val subtitleEn: String
 ) {
+    CALM_STUDIO(
+        titleBn = "Calm Academic Studio",
+        subtitleBn = "শান্ত কাগজ-রঙা পটভূমি, এমেরাল্ড ও সোনালি — লাইট ও ডার্ক",
+        subtitleEn = "Calm paper background, emerald & gold — light and dark"
+    ),
     COBALT_SAAS(
         titleBn = "Cobalt SaaS (Light)",
         subtitleBn = "Coursera / Brilliant ধাঁচের আল্ট্রা-ক্লিন সাদা ও ইলেকট্রিক ব্লু",
@@ -105,7 +110,9 @@ data class UserUiCustomization(
     val readerFontSizeSp: Int = 16,
     val readerLineSpacingMultiplier: Float = 1.55f,
     val readerPaperTheme: ReaderPaperTheme = ReaderPaperTheme.WARM_SEPIA,
-    val defaultLandingTab: String = "CIRCLE",
+    val defaultLandingTab: String = "TODAY",
+    /** v5: "LIGHT", "DARK" or "SYSTEM" */
+    val themeMode: String = "SYSTEM",
     val compactHomeCards: Boolean = false,
     val showHomeStatsRow: Boolean = true,
     val showHomePokeCard: Boolean = true,

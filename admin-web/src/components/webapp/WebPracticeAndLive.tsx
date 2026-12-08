@@ -15,14 +15,17 @@ import {
   Play,
   Presentation,
   RefreshCw,
+  Settings,
   ShieldCheck,
   Star,
   Trophy,
+  Unlock,
   Video,
 } from "lucide-react";
 import { friendlyError, server, shortDate } from "@/lib/server";
 import {
   computeCircleChapterGate,
+  type AppLang,
   type ProgressStage,
   type QuizReleaseMode,
   type WebBook,
@@ -37,11 +40,24 @@ import {
   type WebQuizDuel,
   type WebSession,
 } from "@/lib/webappData";
-import { Btn, Card, Empty, Pill, inputCls } from "@/components/ui";
+import {
+  Btn,
+  Card,
+  Drawer,
+  Empty,
+  HeroCard,
+  heroBtnCls,
+  Pill,
+  SectionCard,
+  SegmentedPills,
+  inputCls,
+} from "@/components/ui";
 import GamifiedPracticeArena from "@/components/webapp/GamifiedPracticeArena";
 import CircleDiscussionPanel from "@/components/webapp/CircleDiscussionPanel";
 
 interface Props {
+  lang?: AppLang;
+  initialSubTab?: "practice" | "live";
   myUid: string;
   myRole?: string;
   myName: string;
@@ -283,6 +299,8 @@ function buildSlideEmbedUrl(url: string): string {
 }
 
 export default function WebPracticeAndLive({
+  lang = "en",
+  initialSubTab = "practice",
   myUid,
   myRole = "member",
   myName,
@@ -305,7 +323,12 @@ export default function WebPracticeAndLive({
   notify,
   onRefresh,
 }: Props) {
-  const [subTab, setSubTab] = useState<"practice" | "live">("practice");
+  const isBn = lang === "bn";
+  const [subTab, setSubTab] = useState<"practice" | "live">(initialSubTab);
+  useEffect(() => {
+    setSubTab(initialSubTab);
+  }, [initialSubTab]);
+  const [manageOpen, setManageOpen] = useState(false);
   const [selectedBookIdOverride, setSelectedBookIdOverride] = useState<string>("");
 
   // Exercise Studio 2.0 Navigation States
@@ -1303,65 +1326,42 @@ export default function WebPracticeAndLive({
       : "🔒 কুইজ মোড: উত্তর পরে পাবলিশ হবে (Locked Exam)";
 
   return (
-    <div className="space-y-5">
-      {/* Top Bar: Sub-tab Switch + Book, Circle & Chapter Picker */}
-      <Card className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex rounded-xl bg-slate-100 p-1 text-xs font-semibold">
-          <button
-            type="button"
-            onClick={() => setSubTab("practice")}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg cursor-pointer ${
-              subTab === "practice" ? "bg-white text-[#0F5132] shadow-sm font-bold" : "text-slate-600"
-            }`}
-          >
-            <ClipboardCheck className="w-4 h-4" /> এক্সারসাইজ স্টুডিও ২.০
-          </button>
-          <button
-            type="button"
-            onClick={() => setSubTab("live")}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg cursor-pointer ${
-              subTab === "live" ? "bg-white text-[#0F5132] shadow-sm font-bold" : "text-slate-600"
-            }`}
-          >
-            <Video className="w-4 h-4" /> লাইভ সেশন রুম
-          </button>
-        </div>
+    <div className="max-w-6xl mx-auto space-y-5">
+      {/* Top Bar: SegmentedPills + Compact Chapter Picker + Mentor Manage Trigger */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <SegmentedPills
+          value={subTab}
+          onChange={setSubTab}
+          options={[
+            {
+              key: "practice",
+              label: isBn ? "অনুশীলন" : "Practice",
+              icon: ClipboardCheck,
+            },
+            {
+              key: "live",
+              label: isBn ? "লাইভ রুম" : "Live Room",
+              icon: Video,
+            },
+          ]}
+        />
 
         <div className="flex flex-wrap items-center gap-2">
           {books.length > 1 && (
-            <div className="inline-flex items-center gap-1.5">
-              <BookOpen className="w-3.5 h-3.5 text-[#0F5132]" />
-              <select
-                value={activeBook?.id ?? ""}
-                onChange={(e) => {
-                  const bid = e.target.value;
-                  setSelectedBookIdOverride(bid);
-                  const matchedCircle = circles.find((c) => c.bookId === bid);
-                  if (matchedCircle) onSelectCircleId(matchedCircle.id);
-                  onSelectChapterNo(1);
-                }}
-                className={`${inputCls} w-auto text-xs font-semibold`}
-              >
-                {books.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    📚 {b.title}
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
-          {circles.length > 0 && (
             <select
-              value={activeCircle?.id ?? ""}
+              value={activeBook?.id ?? ""}
               onChange={(e) => {
-                setSelectedBookIdOverride("");
-                onSelectCircleId(e.target.value);
+                const bid = e.target.value;
+                setSelectedBookIdOverride(bid);
+                const matchedCircle = circles.find((c) => c.bookId === bid);
+                if (matchedCircle) onSelectCircleId(matchedCircle.id);
+                onSelectChapterNo(1);
               }}
-              className={`${inputCls} w-auto text-xs font-semibold`}
+              className={`${inputCls} w-auto text-xs font-medium`}
             >
-              {circles.map((c) => (
-                <option key={c.id} value={c.id}>
-                  👥 {c.name}
+              {books.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.title}
                 </option>
               ))}
             </select>
@@ -1373,307 +1373,271 @@ export default function WebPracticeAndLive({
                 const targetCh = Number(e.target.value);
                 if (!cohortGate.isManagerBypass && targetCh > cohortGate.maxUnlockedChapterNo) {
                   notify(
-                    `🔒 অধ্যায় ${cohortGate.currentGroupChapter}-এ সার্কেলের ${cohortGate.completedMembers}/${cohortGate.totalMembers} জন (${cohortGate.percent}%) রিডিং প্র্যাকটিস শেষ করেছেন। ন্যূনতম ৮০% সম্পন্ন হলে অধ্যায় ${targetCh} আনলক হবে!`,
+                    isBn
+                      ? `সার্কেলের ${cohortGate.percent}% শেষ হয়েছে। ৮০% পূর্ণ হলে অধ্যায় ${targetCh} খুলবে।`
+                      : `Circle is at ${cohortGate.percent}%. Chapter ${targetCh} unlocks at 80%.`,
                     "err"
                   );
                   return;
                 }
                 onSelectChapterNo(targetCh);
               }}
-              className={`${inputCls} w-auto text-xs font-semibold`}
+              className={`${inputCls} w-auto text-xs font-medium`}
             >
               {activeBook.chapters.map((ch) => {
                 const locked =
                   !cohortGate.isManagerBypass && ch.chapterNo > cohortGate.maxUnlockedChapterNo;
                 return (
                   <option key={ch.id} value={ch.chapterNo}>
-                    {locked ? "🔒 " : ""}অধ্যায় {ch.chapterNo}: {ch.title} ({ch.questions.length} প্রশ্ন)
-                    {locked ? " — ৮০% কোহর্ট লক" : ""}
+                    {locked ? "🔒 " : ""}
+                    {isBn ? "অধ্যায়" : "Ch."} {ch.chapterNo}: {ch.title} ({ch.questions.length})
                   </option>
                 );
               })}
             </select>
           )}
+          {canManageLive && activeCircle && (
+            <Btn variant="ghost" onClick={() => setManageOpen(true)}>
+              <Settings className="w-4 h-4" /> {isBn ? "ম্যানেজ" : "Manage"}
+            </Btn>
+          )}
         </div>
-      </Card>
+      </div>
 
       {subTab === "practice" ? (
         !activeChapter ? (
-          <Empty>এই বইয়ে এখনো কোনো অনুশীলনী যুক্ত করা হয়নি।</Empty>
+          <SectionCard>
+            <Empty>
+              {isBn
+                ? "এই বইয়ে এখনো কোনো অনুশীলনী যুক্ত করা হয়নি।"
+                : "No exercises have been added to this book yet."}
+            </Empty>
+          </SectionCard>
         ) : stageScreen === "launchpad" ? (
           /* =================================================================
-             SCREEN 1: EXERCISE STUDIO 2.0 LAUNCHPAD + GAMIFIED ARCADE
+             SCREEN 1: CALM v5 LAUNCHPAD (HERO + GAME MODES + LIVE SIDEBAR)
              ================================================================= */
-          <div className="space-y-5">
-            {activeCircle && (
-              <Card className="p-4 bg-gradient-to-r from-[#0F5132]/5 via-white to-amber-50/40 border-[#0F5132]/20 space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <p className="text-xs font-extrabold text-slate-900">
-                      📊 সার্কেল কোহর্ট গেট — অধ্যায় {cohortGate.currentGroupChapter} (সর্বনিম্ন ৮০% রিডিং প্র্যাকটিস)
-                    </p>
-                    <p className="text-[11px] text-slate-600">
-                      {cohortGate.gateMet
-                        ? `🎉 ${cohortGate.percent}% সদস্য রিডিং প্র্যাকটিস সম্পন্ন করেছেন — পরবর্তী অধ্যায় আনলক আছে!`
-                        : `আরও ${Math.max(
-                            1,
-                            Math.ceil(cohortGate.totalMembers * 0.8) - cohortGate.completedMembers
-                          )} জন সদস্য রিডিং প্র্যাকটিস জমা দিলেই সবার জন্য পরবর্তী অধ্যায় খুলে যাবে।`}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <Pill tone={cohortGate.gateMet ? "emerald" : "amber"}>
-                      {cohortGate.completedMembers}/{cohortGate.totalMembers} জন ({cohortGate.percent}% / ৮০%)
-                    </Pill>
-                    {canManageLive && !cohortGate.gateMet && (
-                      <Btn variant="ghost" busy={unlockingGate} onClick={unlockCohortChapter}>
-                        🔓 মেন্টর ওভাররাইড আনলক
-                      </Btn>
-                    )}
-                  </div>
-                </div>
-                <div className="relative h-2.5 w-full rounded-full bg-slate-200 overflow-hidden">
-                  <div
-                    className={`h-full transition-all duration-500 ${
-                      cohortGate.gateMet ? "bg-emerald-600" : "bg-amber-500"
-                    }`}
-                    style={{ width: `${Math.min(100, Math.max(4, cohortGate.percent))}%` }}
-                  />
-                  <div
-                    className="absolute top-0 bottom-0 w-0.5 bg-slate-900/70"
-                    style={{ left: "80%" }}
-                    title="৮০% সীমা"
-                  />
-                </div>
-              </Card>
-            )}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
-            {/* Left Column: Reading Section Checklist + Circular Progress Ring */}
-            <Card className="lg:col-span-4 flex flex-col justify-between space-y-4">
-              <div className="space-y-3">
-                <h3 className="text-base font-extrabold text-slate-900">
-                  পাঠের ধাপ ও চেকলিস্ট
-                </h3>
-
-                {activeChapter.sections.length > 0 ? (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            {/* LEFT 8 COLS: Primary Chapter Exercise Hero + Game Modes */}
+            <div className="lg:col-span-8 space-y-5">
+              <HeroCard
+                eyebrow={`${isBn ? "অধ্যায়" : "Chapter"} ${activeChapter.chapterNo} · ${
+                  activeBook?.title ?? ""
+                }`}
+                title={activeChapter.title}
+                body={
                   <div className="space-y-2">
-                    {activeChapter.sections.map((sec) => {
-                      const checked = checkedSections.includes(sec.id);
-                      return (
-                        <label
-                          key={sec.id}
-                          className="flex items-center gap-2.5 p-2.5 rounded-xl bg-[#F8F7F4] border border-slate-200/80 text-xs cursor-pointer"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={(e) => {
-                              setCheckedSections((prev) =>
-                                e.target.checked ? [...prev, sec.id] : prev.filter((x) => x !== sec.id)
-                              );
-                            }}
-                            className="w-4 h-4 accent-[#0F5132]"
-                          />
-                          <span className={checked ? "line-through text-slate-500" : "text-slate-900 font-semibold"}>
-                            {sec.title}
-                          </span>
-                        </label>
-                      );
-                    })}
-                  </div>
-                ) : (
-                  <div className="space-y-2 text-xs text-slate-700">
-                    <div className="flex items-center gap-2 p-2.5 rounded-xl bg-[#F8F7F4] border border-slate-200/80 font-semibold">
-                      <CheckCircle2 className="w-4 h-4 text-[#0F5132]" /> মূল অধ্যায় পাঠ ও নোট গ্রহণ
-                    </div>
-                    <div className="flex items-center gap-2 p-2.5 rounded-xl bg-[#F8F7F4] border border-slate-200/80 font-semibold">
-                      <CheckCircle2 className="w-4 h-4 text-[#0F5132]" /> পরিভাষা ও সারসংক্ষেপ পর্যালোচনা
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* SVG Progress Ring */}
-              <div className="flex flex-col items-center py-2 space-y-3">
-                <div className="relative w-28 h-28 flex items-center justify-center">
-                  <svg className="w-28 h-28 -rotate-90" viewBox="0 0 100 100">
-                    <circle cx="50" cy="50" r="40" stroke="#E2E8F0" strokeWidth="9" fill="none" />
-                    <circle
-                      cx="50"
-                      cy="50"
-                      r="40"
-                      stroke="#D97706"
-                      strokeWidth="9"
-                      strokeLinecap="round"
-                      strokeDasharray={`${(sectionDonePct / 100) * 251.2} 251.2`}
-                      fill="none"
-                    />
-                  </svg>
-                  <span className="absolute text-xl font-extrabold text-slate-900">{sectionDonePct}%</span>
-                </div>
-
-                <Btn
-                  variant="ghost"
-                  busy={busyStage}
-                  onClick={() => declareStage("Reading Completed")}
-                  className="w-full justify-center text-xs"
-                >
-                  <CheckCircle2 className="w-4 h-4 mr-1.5 text-[#0F5132]" /> পড়া সম্পন্ন ঘোষণা করুন
-                </Btn>
-              </div>
-            </Card>
-
-            {/* Right Column: Main Chapter Exercise Launchpad Hero Card */}
-            <Card className="lg:col-span-8 flex flex-col justify-between space-y-5">
-              <div className="space-y-3">
-                <div>
-                  <p className="text-xs font-bold text-slate-500 uppercase tracking-wide">
-                    অধ্যায় {activeChapter.chapterNo} • {activeBook?.title}
-                  </p>
-                  <h2 className="text-2xl font-extrabold text-slate-900 mt-0.5">
-                    {activeChapter.title}
-                  </h2>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  <span
-                    className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-extrabold ${
-                      quizMode === "delayed_publish" && !isAnswerReleased
-                        ? "bg-amber-600 text-white"
-                        : "bg-[#0F5132] text-white"
-                    }`}
-                  >
-                    {modeBadgeLabel}
-                  </span>
-                  <span className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-bold bg-[#F8F7F4] border border-slate-300 text-slate-800">
-                    <Clock className="w-3.5 h-3.5 text-slate-600" />
-                    সময়সীমা:{" "}
-                    {(activeChapter.quizTimeLimitMinutes ?? 0) > 0
-                      ? `${activeChapter.quizTimeLimitMinutes} মিনিট`
-                      : "সময়সীমাহীন"}{" "}
-                    • পূর্ণমান: {activeChapter.totalMarks} (পাস {activeChapter.passMarks})
-                  </span>
-                </div>
-
-                {/* 6 Pastel Question Type Breakdown Cards */}
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-1">
-                  <div className="p-3.5 rounded-2xl bg-amber-100/80 border border-amber-200/80 flex items-center gap-2.5">
-                    <span className="text-lg">✏️</span>
-                    <div>
-                      <p className="text-xs font-extrabold text-slate-900">শূন্যস্থান {categoryStats.fill_blank.q}টি</p>
-                      <p className="text-[11px] text-slate-600">মান: {categoryStats.fill_blank.marks}</p>
+                    <p className="text-xs sm:text-sm text-white/85">
+                      {questions.length} {isBn ? "টি প্রশ্ন" : "questions"} ·{" "}
+                      {(activeChapter.quizTimeLimitMinutes ?? 0) > 0
+                        ? `${activeChapter.quizTimeLimitMinutes} min`
+                        : isBn
+                        ? "সময়সীমাহীন"
+                        : "Untimed"}{" "}
+                      · {isBn ? "পূর্ণমান" : "Total"} {activeChapter.totalMarks}
+                    </p>
+                    <p className="text-xs text-white/75">{modeBadgeLabel}</p>
+                    {/* Compact non-cluttered question-type breakdown */}
+                    <div className="flex flex-wrap gap-3 text-[11px] text-white/80 pt-1">
+                      {categoryStats.fill_blank.q > 0 && (
+                        <span>
+                          {isBn ? "শূন্যস্থান" : "Fill-blank"}: {categoryStats.fill_blank.q}
+                        </span>
+                      )}
+                      {categoryStats.one_word.q > 0 && (
+                        <span>
+                          {isBn ? "এক কথায়" : "One-word"}: {categoryStats.one_word.q}
+                        </span>
+                      )}
+                      {categoryStats.mcq.q > 0 && <span>MCQ: {categoryStats.mcq.q}</span>}
+                      {categoryStats.true_false.q > 0 && (
+                        <span>
+                          {isBn ? "সত্য/মিথ্যা" : "T/F"}: {categoryStats.true_false.q}
+                        </span>
+                      )}
+                      {categoryStats.matching.q > 0 && (
+                        <span>
+                          {isBn ? "মিলকরণ" : "Match"}: {categoryStats.matching.q}
+                        </span>
+                      )}
+                      {categoryStats.open.q > 0 && (
+                        <span>
+                          {isBn ? "বিশ্লেষণী" : "Written"}: {categoryStats.open.q}
+                        </span>
+                      )}
                     </div>
                   </div>
-                  <div className="p-3.5 rounded-2xl bg-emerald-100/80 border border-emerald-200/80 flex items-center gap-2.5">
-                    <span className="text-lg">🔤</span>
-                    <div>
-                      <p className="text-xs font-extrabold text-slate-900">এক কথায় {categoryStats.one_word.q}টি</p>
-                      <p className="text-[11px] text-slate-600">মান: {categoryStats.one_word.marks}</p>
-                    </div>
-                  </div>
-                  <div className="p-3.5 rounded-2xl bg-violet-100/80 border border-violet-200/80 flex items-center gap-2.5">
-                    <span className="text-lg">🔘</span>
-                    <div>
-                      <p className="text-xs font-extrabold text-slate-900">MCQ {categoryStats.mcq.q}টি</p>
-                      <p className="text-[11px] text-slate-600">মান: {categoryStats.mcq.marks}</p>
-                    </div>
-                  </div>
-                  <div className="p-3.5 rounded-2xl bg-rose-100/80 border border-rose-200/80 flex items-center gap-2.5">
-                    <span className="text-lg">⚖️</span>
-                    <div>
-                      <p className="text-xs font-extrabold text-slate-900">সত্য/মিথ্যা {categoryStats.true_false.q}টি</p>
-                      <p className="text-[11px] text-slate-600">মান: {categoryStats.true_false.marks}</p>
-                    </div>
-                  </div>
-                  <div className="p-3.5 rounded-2xl bg-pink-100/80 border border-pink-200/80 flex items-center gap-2.5">
-                    <span className="text-lg">🔗</span>
-                    <div>
-                      <p className="text-xs font-extrabold text-slate-900">মিলকরণ {categoryStats.matching.marks} নম্বর</p>
-                      <p className="text-[11px] text-slate-600">প্রশ্ন: {categoryStats.matching.q}টি</p>
-                    </div>
-                  </div>
-                  <div className="p-3.5 rounded-2xl bg-sky-100/80 border border-sky-200/80 flex items-center gap-2.5">
-                    <span className="text-lg">📝</span>
-                    <div>
-                      <p className="text-xs font-extrabold text-slate-900">বিশ্লেষণী {categoryStats.open.q}টি</p>
-                      <p className="text-[11px] text-slate-600">মান: {categoryStats.open.marks}</p>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* View Mode Switch + Primary Launch CTA */}
-              <div className="space-y-3 pt-2 border-t border-slate-100">
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <span className="font-semibold text-slate-600">প্রদর্শনের ধরন নির্বাচন করুন:</span>
-                  <div className="inline-flex rounded-xl bg-[#F8F7F4] p-1 border border-slate-200">
-                    <button
-                      type="button"
-                      onClick={() => setViewMode("card")}
-                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-bold cursor-pointer ${
-                        viewMode === "card" ? "bg-[#0F5132] text-white" : "text-slate-700"
-                      }`}
-                    >
-                      <LayoutGrid className="w-3.5 h-3.5" /> কার্ড প্লেয়ার
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setViewMode("sheet")}
-                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-bold cursor-pointer ${
-                        viewMode === "sheet" ? "bg-[#0F5132] text-white" : "text-slate-700"
-                      }`}
-                    >
-                      <ListChecks className="w-3.5 h-3.5" /> এক্সাম শিট ভিউ
-                    </button>
-                  </div>
-                </div>
-
-                {questions.length === 0 ? (
-                  <Empty>এই অধ্যায়ে এখনো কোনো অনুশীলনী প্রশ্ন যুক্ত করা হয়নি।</Empty>
-                ) : (
-                  <div className="flex flex-wrap gap-2.5">
-                    <button
-                      type="button"
-                      onClick={() => startExercisePlayer(false)}
-                      className="flex-1 py-3.5 px-6 rounded-2xl bg-[#0F5132] hover:bg-emerald-900 text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-sm cursor-pointer transition"
-                    >
-                      <Play className="w-4 h-4 fill-current" />
-                      {isSubmitted
-                        ? "প্রশ্নপত্র ও আপনার উত্তরগুলো দেখুন"
-                        : answeredCount > 0
-                        ? `অনুশীলনী চালিয়ে যান (${answeredCount}/${questions.length} সম্পন্ন)`
-                        : "ইন্টারেক্টিভ অনুশীলনী শুরু করুন"}
-                    </button>
-                    {isSubmitted && (
+                }
+                action={
+                  questions.length === 0 ? (
+                    <span className="text-xs text-white/75">
+                      {isBn
+                        ? "এই অধ্যায়ে এখনো প্রশ্ন যোগ করা হয়নি।"
+                        : "No quiz questions added to this chapter yet."}
+                    </span>
+                  ) : (
+                    <div className="flex flex-wrap items-center gap-3">
                       <button
                         type="button"
-                        onClick={() => setStageScreen("result")}
-                        className="py-3.5 px-5 rounded-2xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-sm flex items-center justify-center gap-1.5 cursor-pointer"
+                        onClick={() => startExercisePlayer(false)}
+                        className={heroBtnCls}
                       >
-                        <Trophy className="w-4 h-4" /> ফলাফল দেখুন
+                        <Play className="w-4 h-4 fill-current" />
+                        {isSubmitted
+                          ? isBn
+                            ? "উত্তরপত্র দেখুন"
+                            : "Review Answers"
+                          : answeredCount > 0
+                          ? isBn
+                            ? `চালিয়ে যান (${answeredCount}/${questions.length})`
+                            : `Resume (${answeredCount}/${questions.length})`
+                          : isBn
+                          ? "অনুশীলনী শুরু করুন"
+                          : "Start Exercise"}
                       </button>
-                    )}
-                  </div>
-                )}
-              </div>
-            </Card>
-          </div>
 
-          <GamifiedPracticeArena
-            myUid={myUid}
-            myName={myName}
-            myPoints={myPoints}
-            myBadges={myBadges}
-            chapter={activeChapter}
-            activeCircle={activeCircle}
-            profiles={profiles}
-            currentProgress={currentProgress}
-            gamifiedRuns={gamifiedRuns}
-            quizDuels={quizDuels}
-            isAnswerReleased={isAnswerReleased}
-            notify={notify}
-            onRefresh={onRefresh}
-          />
+                      <SegmentedPills
+                        size="sm"
+                        value={viewMode}
+                        onChange={setViewMode}
+                        className="bg-white/15 border-white/20"
+                        options={[
+                          {
+                            key: "card",
+                            label: isBn ? "কার্ড" : "Cards",
+                            icon: LayoutGrid,
+                          },
+                          {
+                            key: "sheet",
+                            label: isBn ? "শিট" : "Sheet",
+                            icon: ListChecks,
+                          },
+                        ]}
+                      />
+
+                      {isSubmitted && (
+                        <button
+                          type="button"
+                          onClick={() => setStageScreen("result")}
+                          className="px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Trophy className="w-4 h-4" /> {isBn ? "ফলাফল" : "Results"}
+                        </button>
+                      )}
+                    </div>
+                  )
+                }
+              />
+
+              {/* Gamified Practice Modes */}
+              <GamifiedPracticeArena
+                myUid={myUid}
+                myName={myName}
+                myPoints={myPoints}
+                myBadges={myBadges}
+                chapter={activeChapter}
+                activeCircle={activeCircle}
+                profiles={profiles}
+                currentProgress={currentProgress}
+                gamifiedRuns={gamifiedRuns}
+                quizDuels={quizDuels}
+                isAnswerReleased={isAnswerReleased}
+                notify={notify}
+                onRefresh={onRefresh}
+              />
+            </div>
+
+            {/* RIGHT 4 COLS: Next Live Session + Reading Checklist & Results */}
+            <div className="lg:col-span-4 space-y-4">
+              {/* Next Live Session Summary */}
+              <SectionCard
+                title={isBn ? "পরবর্তী লাইভ সেশন" : "Next Live Session"}
+                right={
+                  <Btn variant="ghost" onClick={() => setSubTab("live")}>
+                    {isBn ? "রুম খুলুন" : "Open Room"}
+                  </Btn>
+                }
+              >
+                {activeChapterSession ? (
+                  <div className="space-y-1.5 text-xs">
+                    <p className="text-sm font-medium text-ink">{activeChapterSession.title}</p>
+                    <p className="text-muted">
+                      {shortDate(activeChapterSession.scheduledAt)} ·{" "}
+                      {activeChapterSession.presenterName}
+                    </p>
+                  </div>
+                ) : (
+                  <p className="text-xs text-muted">
+                    {activeCircle?.scheduleLabel ||
+                      (isBn ? "সাপ্তাহিক লাইভ আলোচনা" : "Weekly circle discussion")}
+                  </p>
+                )}
+              </SectionCard>
+
+              {/* Compact Cohort Gate & Reading Completion Card */}
+              <SectionCard
+                title={isBn ? "পাঠ প্রস্তুতি" : "Reading Readiness"}
+                right={
+                  <Pill tone={sectionDonePct >= 100 ? "emerald" : "amber"}>
+                    {sectionDonePct}%
+                  </Pill>
+                }
+              >
+                <div className="space-y-3">
+                  {activeChapter.sections.length > 0 && (
+                    <div className="space-y-1.5">
+                      {activeChapter.sections.slice(0, 4).map((sec) => {
+                        const checked = checkedSections.includes(sec.id);
+                        return (
+                          <label
+                            key={sec.id}
+                            className="flex items-center gap-2 text-xs text-ink cursor-pointer"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) => {
+                                setCheckedSections((prev) =>
+                                  e.target.checked
+                                    ? [...prev, sec.id]
+                                    : prev.filter((x) => x !== sec.id)
+                                );
+                              }}
+                              className="w-3.5 h-3.5 accent-emerald-700"
+                            />
+                            <span className={checked ? "line-through text-muted" : ""}>
+                              {sec.title}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {activeCircle && (
+                    <div className="pt-2 border-t border-line flex items-center justify-between text-xs">
+                      <span className="text-muted">
+                        {isBn ? "সার্কেল ৮০% গেট" : "Circle 80% Gate"}
+                      </span>
+                      <span className="font-semibold text-ink">
+                        {cohortGate.completedMembers}/{cohortGate.totalMembers} ({cohortGate.percent}
+                        %)
+                      </span>
+                    </div>
+                  )}
+
+                  <Btn
+                    variant="soft"
+                    busy={busyStage}
+                    onClick={() => declareStage("Reading Completed")}
+                    className="w-full justify-center"
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                    {isBn ? "পড়া সম্পন্ন ঘোষণা করুন" : "Mark Reading Complete"}
+                  </Btn>
+                </div>
+              </SectionCard>
+            </div>
           </div>
         ) : stageScreen === "player" ? (
           /* =================================================================
@@ -2419,6 +2383,97 @@ export default function WebPracticeAndLive({
             </div>
           )}
         </div>
+      )}
+
+      {/* Mentor / Manager Tools Drawer */}
+      {canManageLive && activeCircle && (
+        <Drawer
+          open={manageOpen}
+          onClose={() => setManageOpen(false)}
+          title={isBn ? "মেন্টর ম্যানেজ — অনুশীলন ও লাইভ" : "Mentor Manage — Practice & Live"}
+          subtitle={`${activeCircle.name} · ${isBn ? "অধ্যায়" : "Ch."} ${cohortGate.currentGroupChapter}`}
+        >
+          <div className="space-y-5">
+            <SectionCard
+              title={isBn ? "৮০% কোহর্ট গেট" : "80% Cohort Gate"}
+              subtitle={`${cohortGate.completedMembers}/${cohortGate.totalMembers} (${cohortGate.percent}%)`}
+              right={
+                !cohortGate.gateMet && (
+                  <Btn variant="soft" busy={unlockingGate} onClick={unlockCohortChapter}>
+                    <Unlock className="w-3.5 h-3.5" />
+                    {isBn ? "আনলক করুন" : "Unlock Next"}
+                  </Btn>
+                )
+              }
+            >
+              <p className="text-xs text-muted">
+                {cohortGate.gateMet
+                  ? isBn
+                    ? "৮০% লক্ষ্য পূর্ণ হওয়ায় পরবর্তী অধ্যায় আনলক আছে।"
+                    : "80% goal met — next chapter is unlocked."
+                  : isBn
+                  ? "প্রয়োজনে মেন্টর হিসেবে পরবর্তী অধ্যায় আগে থেকেই খুলে দিতে পারেন।"
+                  : "As mentor/host, you can manually unlock the next chapter early."}
+              </p>
+            </SectionCard>
+
+            <SectionCard
+              title={isBn ? "লাইভ স্লাইড ও উপস্থাপক" : "Live Slide & Presenter"}
+              subtitle={activeChapter ? `${isBn ? "অধ্যায়" : "Ch."} ${activeChapter.chapterNo}` : undefined}
+            >
+              <div className="space-y-3">
+                {activeCircle.memberIds.length > 0 && (
+                  <select
+                    value={selectedPresenterId || activeChapterSession?.presenterUserId || ""}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setSelectedPresenterId(nextId);
+                      if (nextId) upsertLiveSlide(undefined, nextId);
+                    }}
+                    className={`${inputCls} text-xs`}
+                  >
+                    <option value="">{isBn ? "উপস্থাপক নির্বাচন করুন…" : "Assign presenter…"}</option>
+                    {activeCircle.memberIds.map((uid) => {
+                      const pName = profiles.find((p) => p.id === uid)?.name ?? "Member";
+                      return (
+                        <option key={uid} value={uid}>
+                          {pName}
+                        </option>
+                      );
+                    })}
+                  </select>
+                )}
+
+                <div className="flex gap-2">
+                  <input
+                    value={slideUrlInput}
+                    onChange={(e) => setSlideUrlInput(e.target.value)}
+                    placeholder={isBn ? "স্লাইড বা PDF লিংক…" : "Google Slides / PDF link…"}
+                    className={inputCls}
+                  />
+                  <Btn busy={savingSlide} onClick={() => upsertLiveSlide()}>
+                    {isBn ? "সেভ" : "Save"}
+                  </Btn>
+                </div>
+
+                <label className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-brand-soft text-brand text-xs font-semibold cursor-pointer">
+                  <span>{uploadingSlidePdf ? (isBn ? "আপলোড হচ্ছে…" : "Uploading…") : isBn ? "PDF স্লাইড আপলোড" : "Upload Slide PDF"}</span>
+                  <input
+                    type="file"
+                    accept=".pdf,application/pdf"
+                    disabled={uploadingSlidePdf}
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) uploadLiveSlidePdf(f);
+                      e.currentTarget.value = "";
+                    }}
+                  />
+                </label>
+              </div>
+            </SectionCard>
+          </div>
+        </Drawer>
       )}
     </div>
   );
