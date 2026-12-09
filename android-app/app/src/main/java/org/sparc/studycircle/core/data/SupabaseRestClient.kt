@@ -396,8 +396,8 @@ class SupabaseRestClient(
             // 2. Books, Chapters, Questions & RLS-gated Answer Keys
             val booksArr = bootArray("books") { getJsonArray("books?select=*&order=created_at.asc") }
             val chaptersArr = bootArray("chapters") { getJsonArray("chapters?select=*&order=chapter_no.asc") }
-            val questionsArr = bootArray("chapter_questions") { getJsonArray("chapter_questions?select=*&order=question_no.asc") }
-            val answerKeysArr = bootArray("chapter_answer_keys") { getJsonArray("chapter_answer_keys?select=*") }
+            val questionsArr = bootArray("chapter_questions") { getJsonArray("chapter_questions?select=*&order=question_no.asc&limit=5000") }
+            val answerKeysArr = bootArray("chapter_answer_keys") { getJsonArray("chapter_answer_keys?select=*&limit=5000") }
 
             val answerKeysByQId = answerKeysArr.associate { el ->
                 val o = el.jsonObject
@@ -1625,6 +1625,35 @@ class SupabaseRestClient(
                 }
             ).jsonObject
             res["auto_score"]?.jsonPrimitive?.intOrNull ?: 0
+        }
+    }
+
+    suspend fun saveSingleQuestionAnswerRemote(
+        circleId: String?,
+        chapterId: String,
+        questionId: String,
+        answer: String
+    ): Result<String?> = withContext(Dispatchers.IO) {
+        runCatching {
+            check(hasAuthenticatedUser && isUuid(questionId))
+            val res = postRpc(
+                "save_single_question_answer_rpc",
+                buildJsonObject {
+                    if (!circleId.isNullOrBlank() && isUuid(circleId)) {
+                        put("p_circle_id", circleId)
+                    } else {
+                        put("p_circle_id", JsonNull)
+                    }
+                    if (isUuid(chapterId)) {
+                        put("p_chapter_id", chapterId)
+                    } else {
+                        put("p_chapter_id", JsonNull)
+                    }
+                    put("p_question_id", questionId)
+                    put("p_answer", answer)
+                }
+            ).jsonObject
+            res["progress_id"]?.jsonPrimitive?.contentOrNull
         }
     }
 

@@ -431,8 +431,20 @@ private fun QuizAndCalibrationView(
     var showSubmitConfirmCard by remember(chapter.id) { mutableStateOf(false) }
     var resultFilterTab by remember(chapter.id) { mutableIntStateOf(0) } // 0=all, 1=wrong, 2=calibration
 
-    var draftAnswers by remember(chapter.id, progress.submittedAnswers) {
+    var draftAnswers by remember(chapter.id) {
         mutableStateOf(progress.submittedAnswers)
+    }
+    var submittedQuestionIds by remember(chapter.id) {
+        mutableStateOf(progress.submittedAnswers.filterValues { it.isNotBlank() }.keys)
+    }
+    LaunchedEffect(progress.submittedAnswers) {
+        if (progress.submittedAnswers.isNotEmpty()) {
+            draftAnswers = progress.submittedAnswers + draftAnswers.filterValues { it.isNotBlank() }
+            submittedQuestionIds = submittedQuestionIds + progress.submittedAnswers.filterValues { it.isNotBlank() }.keys
+        }
+    }
+    val displayNoById = remember(chapter.questions) {
+        chapter.questions.mapIndexed { idx, qItem -> qItem.id to (idx + 1) }.toMap()
     }
 
     var nowEpochMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -1149,22 +1161,25 @@ private fun QuizAndCalibrationView(
                         }
                     }
 
-                    // Question Number Palette (1..N)
+                    // Question Number Palette (1..N sequential — never missing numbers)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(chapter.questions.size) { qIdx ->
                             val qItem = chapter.questions[qIdx]
                             val isCurrent = playerViewMode == "card" && qIdx == safeQIdx
+                            val isQSubmitted = qItem.id in submittedQuestionIds
                             val hasAns = !draftAnswers[qItem.id].isNullOrBlank()
                             val isFlagged = qItem.id in flaggedIds
                             val pillBg = when {
                                 isCurrent -> p.primary
                                 isFlagged -> Color(0xFFFEF3C7)
+                                isQSubmitted -> Color(0xFF10B981)
                                 hasAns -> Color(0xFFD1FAE5)
                                 else -> p.cardAlt
                             }
                             val pillFg = when {
                                 isCurrent -> Color.White
                                 isFlagged -> Color(0xFF92400E)
+                                isQSubmitted -> Color.White
                                 hasAns -> Color(0xFF065F46)
                                 else -> p.text
                             }
@@ -1179,9 +1194,9 @@ private fun QuizAndCalibrationView(
                             ) {
                                 Text(
                                     text = buildString {
-                                        append(qItem.questionNo)
+                                        append(qIdx + 1)
                                         if (isFlagged) append("🚩")
-                                        else if (hasAns && !isCurrent) append("✓")
+                                        else if (isQSubmitted && !isCurrent) append("✓")
                                     },
                                     color = pillFg,
                                     fontWeight = FontWeight.ExtraBold,
@@ -1197,31 +1212,34 @@ private fun QuizAndCalibrationView(
             if (playerViewMode == "card") {
                 item(key = "card-player-${activeQuestion.id}") {
                     val curAns = draftAnswers[activeQuestion.id].orEmpty()
-                    val qLocked = lockedInput || (reattemptMode && !activeQuestion.isAutoScored)
+                    val chapterLocked = lockedInput || (reattemptMode && !activeQuestion.isAutoScored)
+                    val isIndividuallySubmitted = !chapterLocked && (activeQuestion.id in submittedQuestionIds)
                     TemplateExerciseQuestionCard(
                         q = activeQuestion,
+                        displayNo = safeQIdx + 1,
                         currentAnswer = curAns,
-                        isLocked = qLocked,
+                        isLocked = chapterLocked || isIndividuallySubmitted,
                         showUnlockedKey = isSubmitted && isAnswerReleased && !reattemptMode,
-                        awardedMarks = if (isAnswerReleased) progress.awardedMarksByQuestion[activeQuestion.id] else null,
+                        awardedMarks = if (isSubmitted && isAnswerReleased && !reattemptMode) progress.awardedMarksByQuestion[activeQuestion.id] else null,
                         openScore = progress.openQuestionScores[activeQuestion.id],
                         shuffleOptions = chapter.shuffleOptions,
                         shuffleSeed = chapter.id.hashCode() + activeQuestion.questionNo,
-                        instantCheckOutcome = instantOutcomes[activeQuestion.id],
-                        canCheckInstant = chapter.quizMode == QuizReleaseMode.INSTANT_PER_QUESTION && !qLocked,
-                        isCheckingInstant = checkingQuestionId == activeQuestion.id,
-                        onTriggerInstantCheck = {
+                        canSubmitIndividual = !chapterLocked,
+                        isQuestionSubmitted = isIndividuallySubmitted,
+                        onSubmitQuestion = {
                             if (curAns.isNotBlank()) {
-                                checkingQuestionId = activeQuestion.id
-                                scope.launch {
-                                    val res = repository.checkQuestionInstant(chapter, activeQuestion, curAns)
-                                    instantOutcomes = instantOutcomes + (activeQuestion.id to res)
-                                    checkingQuestionId = null
+                                repository.submitSingleQuestionAnswer(chapter, activeQuestion, curAns)
+                                submittedQuestionIds = submittedQuestionIds + activeQuestion.id
+                                if (safeQIdx < chapter.questions.lastIndex) {
+                                    currentQIdx = safeQIdx + 1
                                 }
                             }
                         },
+                        onEditSubmittedQuestion = {
+                            submittedQuestionIds = submittedQuestionIds - activeQuestion.id
+                        },
                         onAnswerChange = { next ->
-                            if (!qLocked) {
+                            if (!chapterLocked && !isIndividuallySubmitted) {
                                 draftAnswers = draftAnswers + (activeQuestion.id to next)
                             }
                         }
@@ -1277,7 +1295,7 @@ private fun QuizAndCalibrationView(
                             modifier = Modifier.weight(1f)
                         ) {
                             Text(
-                                text = if (safeQIdx < chapter.questions.lastIndex) tr("পরবর্তী →", "Next →") else tr("জমা দিন ✓", "Finish ✓"),
+                                text = if (safeQIdx < chapter.questions.lastIndex) tr("পরবর্তী →", "Next →") else tr("চূড়ান্ত জমা ✓", "Finish ✓"),
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 12.sp
                             )
@@ -1307,30 +1325,32 @@ private fun QuizAndCalibrationView(
                     items(autoQuestions.size, key = { "sheet-auto-${autoQuestions[it].id}" }) { idx ->
                         val q = autoQuestions[idx]
                         val curAns = draftAnswers[q.id].orEmpty()
+                        val isIndividuallySubmitted = !lockedInput && (q.id in submittedQuestionIds)
                         TemplateExerciseQuestionCard(
                             q = q,
+                            displayNo = displayNoById[q.id] ?: q.questionNo,
                             currentAnswer = curAns,
-                            isLocked = lockedInput,
+                            isLocked = lockedInput || isIndividuallySubmitted,
                             showUnlockedKey = isSubmitted && isAnswerReleased && !reattemptMode,
-                            awardedMarks = if (isAnswerReleased) progress.awardedMarksByQuestion[q.id] else null,
+                            awardedMarks = if (isSubmitted && isAnswerReleased && !reattemptMode) progress.awardedMarksByQuestion[q.id] else null,
                             openScore = null,
                             shuffleOptions = chapter.shuffleOptions,
                             shuffleSeed = chapter.id.hashCode() + q.questionNo,
-                            instantCheckOutcome = instantOutcomes[q.id],
-                            canCheckInstant = chapter.quizMode == QuizReleaseMode.INSTANT_PER_QUESTION && !lockedInput,
-                            isCheckingInstant = checkingQuestionId == q.id,
-                            onTriggerInstantCheck = {
+                            canSubmitIndividual = !lockedInput,
+                            isQuestionSubmitted = isIndividuallySubmitted,
+                            onSubmitQuestion = {
                                 if (curAns.isNotBlank()) {
-                                    checkingQuestionId = q.id
-                                    scope.launch {
-                                        val res = repository.checkQuestionInstant(chapter, q, curAns)
-                                        instantOutcomes = instantOutcomes + (q.id to res)
-                                        checkingQuestionId = null
-                                    }
+                                    repository.submitSingleQuestionAnswer(chapter, q, curAns)
+                                    submittedQuestionIds = submittedQuestionIds + q.id
                                 }
                             },
+                            onEditSubmittedQuestion = {
+                                submittedQuestionIds = submittedQuestionIds - q.id
+                            },
                             onAnswerChange = { next ->
-                                if (!lockedInput) draftAnswers = draftAnswers + (q.id to next)
+                                if (!lockedInput && !isIndividuallySubmitted) {
+                                    draftAnswers = draftAnswers + (q.id to next)
+                                }
                             }
                         )
                     }
@@ -1356,21 +1376,33 @@ private fun QuizAndCalibrationView(
                     }
                     items(openQuestions.size, key = { "sheet-open-${openQuestions[it].id}" }) { idx ->
                         val q = openQuestions[idx]
+                        val curAns = draftAnswers[q.id].orEmpty()
+                        val isIndividuallySubmitted = !isSubmitted && (q.id in submittedQuestionIds)
                         TemplateExerciseQuestionCard(
                             q = q,
-                            currentAnswer = draftAnswers[q.id].orEmpty(),
-                            isLocked = isSubmitted,
+                            displayNo = displayNoById[q.id] ?: q.questionNo,
+                            currentAnswer = curAns,
+                            isLocked = isSubmitted || isIndividuallySubmitted,
                             showUnlockedKey = isSubmitted && isAnswerReleased,
                             awardedMarks = null,
                             openScore = progress.openQuestionScores[q.id],
                             shuffleOptions = false,
                             shuffleSeed = 0,
-                            instantCheckOutcome = null,
-                            canCheckInstant = false,
-                            isCheckingInstant = false,
-                            onTriggerInstantCheck = {},
+                            canSubmitIndividual = !isSubmitted,
+                            isQuestionSubmitted = isIndividuallySubmitted,
+                            onSubmitQuestion = {
+                                if (curAns.isNotBlank()) {
+                                    repository.submitSingleQuestionAnswer(chapter, q, curAns)
+                                    submittedQuestionIds = submittedQuestionIds + q.id
+                                }
+                            },
+                            onEditSubmittedQuestion = {
+                                submittedQuestionIds = submittedQuestionIds - q.id
+                            },
                             onAnswerChange = { next ->
-                                if (!isSubmitted) draftAnswers = draftAnswers + (q.id to next)
+                                if (!isSubmitted && !isIndividuallySubmitted) {
+                                    draftAnswers = draftAnswers + (q.id to next)
+                                }
                             }
                         )
                     }
@@ -1548,6 +1580,7 @@ private fun QuizAndCalibrationView(
                     val q = chapter.questions[idx]
                     TemplateExerciseQuestionCard(
                         q = q,
+                        displayNo = idx + 1,
                         currentAnswer = draftAnswers[q.id].orEmpty(),
                         isLocked = true,
                         showUnlockedKey = false,
@@ -1555,10 +1588,10 @@ private fun QuizAndCalibrationView(
                         openScore = null,
                         shuffleOptions = false,
                         shuffleSeed = 0,
-                        instantCheckOutcome = null,
-                        canCheckInstant = false,
-                        isCheckingInstant = false,
-                        onTriggerInstantCheck = {},
+                        canSubmitIndividual = false,
+                        isQuestionSubmitted = true,
+                        onSubmitQuestion = {},
+                        onEditSubmittedQuestion = {},
                         onAnswerChange = {}
                     )
                 }
@@ -1766,6 +1799,7 @@ private fun QuizAndCalibrationView(
                                 val q = displayList[idx]
                                 TemplateExerciseQuestionCard(
                                     q = q,
+                                    displayNo = displayNoById[q.id] ?: (idx + 1),
                                     currentAnswer = draftAnswers[q.id].orEmpty(),
                                     isLocked = true,
                                     showUnlockedKey = true,
@@ -1773,10 +1807,10 @@ private fun QuizAndCalibrationView(
                                     openScore = progress.openQuestionScores[q.id],
                                     shuffleOptions = false,
                                     shuffleSeed = 0,
-                                    instantCheckOutcome = null,
-                                    canCheckInstant = false,
-                                    isCheckingInstant = false,
-                                    onTriggerInstantCheck = {},
+                                    canSubmitIndividual = false,
+                                    isQuestionSubmitted = true,
+                                    onSubmitQuestion = {},
+                                    onEditSubmittedQuestion = {},
                                     onAnswerChange = {}
                                 )
                             }
@@ -1805,6 +1839,7 @@ private fun QuizAndCalibrationView(
 @Composable
 private fun TemplateExerciseQuestionCard(
     q: AssessmentQuestion,
+    displayNo: Int = q.questionNo,
     currentAnswer: String,
     isLocked: Boolean,
     showUnlockedKey: Boolean,
@@ -1812,10 +1847,10 @@ private fun TemplateExerciseQuestionCard(
     openScore: Int?,
     shuffleOptions: Boolean,
     shuffleSeed: Int,
-    instantCheckOutcome: InstantQuestionCheckOutcome?,
-    canCheckInstant: Boolean,
-    isCheckingInstant: Boolean,
-    onTriggerInstantCheck: () -> Unit,
+    canSubmitIndividual: Boolean,
+    isQuestionSubmitted: Boolean,
+    onSubmitQuestion: () -> Unit,
+    onEditSubmittedQuestion: () -> Unit,
     onAnswerChange: (String) -> Unit
 ) {
     val p = LocalSparcPalette.current
@@ -1852,7 +1887,7 @@ private fun TemplateExerciseQuestionCard(
         ) {
             Surface(shape = RoundedCornerShape(50), color = Color(0xFF0F172A)) {
                 Text(
-                    tr("প্রশ্ন ${q.questionNo}", "Q${q.questionNo}"),
+                    tr("প্রশ্ন $displayNo", "Q$displayNo"),
                     color = Color.White,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.ExtraBold,
@@ -2197,53 +2232,59 @@ private fun TemplateExerciseQuestionCard(
             }
         }
 
-        // Per-Question Instant Check Trigger & Feedback (Mode 1: INSTANT_PER_QUESTION)
-        if (canCheckInstant && q.isAutoScored) {
-            OutlinedButton(
-                onClick = onTriggerInstantCheck,
-                enabled = currentAnswer.isNotBlank() && !isCheckingInstant,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = if (isCheckingInstant) {
-                        tr("⏳ যাচাই হচ্ছে...", "⏳ Checking...")
-                    } else {
-                        tr("⚡ সাথে সাথে উত্তর যাচাই করুন", "⚡ Check Answer Instantly")
-                    },
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 12.5.sp
-                )
-            }
-        }
-
-        if (instantCheckOutcome != null && !instantCheckOutcome.locked && !showUnlockedKey) {
-            val ok = instantCheckOutcome.isCorrect
-            val bg = if (ok) Color(0xFFD1FAE5) else Color(0xFFFEE2E2)
-            val fg = if (ok) Color(0xFF065F46) else Color(0xFF991B1B)
-            Surface(shape = RoundedCornerShape(12.dp), color = bg, modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = if (ok) {
-                            tr("✓ চমৎকার! আপনার উত্তর সঠিক (+${instantCheckOutcome.awardedMarks ?: q.maxMarks}/${instantCheckOutcome.maxMarks})", "✓ Correct Answer! (+${instantCheckOutcome.awardedMarks ?: q.maxMarks}/${instantCheckOutcome.maxMarks})")
-                        } else {
-                            tr("✗ উত্তরটি সঠিক হয়নি (${instantCheckOutcome.awardedMarks ?: 0}/${instantCheckOutcome.maxMarks})", "✗ Not quite right (${instantCheckOutcome.awardedMarks ?: 0}/${instantCheckOutcome.maxMarks})")
-                        },
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 12.5.sp,
-                        color = fg
-                    )
-                    if (instantCheckOutcome.correctAnswer.isNotBlank()) {
+        // Per-Question Individual Submit Control (Answer strictly hidden until final release!)
+        if (canSubmitIndividual) {
+            if (isQuestionSubmitted) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = p.primarySoft,
+                    border = BorderStroke(1.dp, p.primary.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Text(
-                            tr("সঠিক উত্তর: ${instantCheckOutcome.correctAnswer.replace("|", " অথবা ")}", "Correct Answer: ${instantCheckOutcome.correctAnswer.replace("|", " or ")}"),
-                            fontWeight = FontWeight.Bold,
+                            text = tr("✓ এই প্রশ্নের উত্তর সাবমিট ও সংরক্ষিত (সঠিক উত্তর গোপন)", "✓ Answer submitted & saved (answer key hidden)"),
                             fontSize = 12.sp,
-                            color = fg
+                            fontWeight = FontWeight.Bold,
+                            color = p.primarySoftText,
+                            modifier = Modifier.weight(1f)
                         )
+                        Spacer(Modifier.width(8.dp))
+                        Surface(
+                            shape = RoundedCornerShape(9.dp),
+                            color = p.card,
+                            border = BorderStroke(1.dp, p.border),
+                            modifier = Modifier.clickable { onEditSubmittedQuestion() }
+                        ) {
+                            Text(
+                                text = tr("✏️ এডিট", "✏️ Edit"),
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = p.text,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
                     }
-                    if (instantCheckOutcome.explanationBn.isNotBlank()) {
-                        Text(instantCheckOutcome.explanationBn, fontSize = 11.5.sp, color = fg)
-                    }
+                }
+            } else {
+                Button(
+                    onClick = onSubmitQuestion,
+                    enabled = currentAnswer.isNotBlank(),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = p.primary),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = tr("✓ এই প্রশ্নের উত্তর সাবমিট করুন", "✓ Submit Answer"),
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp
+                    )
                 }
             }
         }
@@ -3300,6 +3341,8 @@ private fun CustomQuizQuestionBuilderSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
                 .heightIn(max = 660.dp)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 10.dp),

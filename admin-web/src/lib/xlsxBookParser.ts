@@ -709,6 +709,15 @@ export async function parseSparcBookXlsx(buffer: ArrayBuffer): Promise<ParsedMas
   const chapters = Array.from(chapterMap.values()).sort((a, b) => a.chapter_no - b.chapter_no);
   for (const ch of chapters) {
     ch.questions.sort((a, b) => a.question_no - b.question_no);
+    ch.questions.forEach((q, idx) => {
+      const seqNo = idx + 1;
+      if (q.question_no !== seqNo) {
+        q.book_page_ref = q.book_page_ref
+          ? `${q.book_page_ref} • Ref Q${q.question_no}`
+          : `Ref Q${q.question_no}`;
+        q.question_no = seqNo;
+      }
+    });
     const qSum = ch.questions.reduce((acc, q) => acc + q.max_marks, 0);
     ch.computed_total_marks = qSum > 0 ? qSum : ch.type === "long" ? 61 : ch.type === "short" ? 30 : 52;
     ch.computed_pass_marks = Math.ceil(ch.computed_total_marks * (passPct / 100));

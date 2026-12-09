@@ -361,9 +361,9 @@ enum class QuizReleaseMode(
 
     companion object {
         fun fromSql(raw: String?): QuizReleaseMode = when (raw?.trim()?.lowercase()) {
-            "instant_on_submit" -> INSTANT_ON_SUBMIT
+            "instant_per_question" -> INSTANT_PER_QUESTION
             "delayed_publish" -> DELAYED_PUBLISH
-            else -> INSTANT_PER_QUESTION
+            else -> INSTANT_ON_SUBMIT
         }
     }
 }
@@ -483,7 +483,7 @@ data class ChapterItem(
     val practicalSubmissionType: String = "",
     val totalMarks: Int = 52,
     val passMarks: Int = 32,
-    val quizMode: QuizReleaseMode = QuizReleaseMode.INSTANT_PER_QUESTION,
+    val quizMode: QuizReleaseMode = QuizReleaseMode.INSTANT_ON_SUBMIT,
     val answerKeyPublished: Boolean = false,
     val answerPublishAtEpochMs: Long? = null,
     val answerPublishAtLabel: String = "",

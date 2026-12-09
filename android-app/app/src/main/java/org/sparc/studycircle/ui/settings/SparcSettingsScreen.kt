@@ -86,6 +86,7 @@ fun SparcSettingsScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(p.bg)
+            .imePadding()
     ) {
         // --------------------------------------------------------------------
         // Curved Gradient Full-Page Top Header + Profile Identity Hero

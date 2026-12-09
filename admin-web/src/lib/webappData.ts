@@ -672,13 +672,13 @@ function mapBooksAndChapters(
         ? "text"
         : "pdf";
 
-    const rawQuizMode = String(ch.quiz_mode ?? "instant_per_question").toLowerCase();
+    const rawQuizMode = String(ch.quiz_mode ?? "instant_on_submit").toLowerCase();
     const quizMode: QuizReleaseMode =
       rawQuizMode === "delayed_publish"
         ? "delayed_publish"
-        : rawQuizMode === "instant_on_submit"
-        ? "instant_on_submit"
-        : "instant_per_question";
+        : rawQuizMode === "instant_per_question"
+        ? "instant_per_question"
+        : "instant_on_submit";
     const answerKeyPublished = Boolean(ch.answer_key_published);
     const answerPublishAt = ch.answer_publish_at ? String(ch.answer_publish_at) : null;
     const isAnswerReleased =
@@ -1452,15 +1452,15 @@ export async function loadFullWebWorkspace(myUid: string): Promise<WebWorkspaceS
     sb.from("profiles").select("*").order("gamification_points", { ascending: false }),
     sb.from("books").select("*").eq("is_published", true).order("created_at", { ascending: true }),
     sb.from("chapters").select("*").order("chapter_no", { ascending: true }),
-    sb.from("chapter_questions").select("*").order("question_no", { ascending: true }),
-    sb.from("chapter_answer_keys").select("*"),
+    sb.from("chapter_questions").select("*").order("question_no", { ascending: true }).limit(5000),
+    sb.from("chapter_answer_keys").select("*").limit(5000),
     sb.from("study_circles").select("*").order("created_at", { ascending: true }),
     sb.from("study_circle_members").select("*").eq("invite_status", "joined"),
     sb.from("circle_lead_votes").select("*"),
     sb.from("group_chapter_progress_public").select("*"),
     sb.from("chapter_progress").select("*").eq("user_id", myUid),
     sb.from("writing_submissions").select("*"),
-    sb.from("exercise_submissions").select("*"),
+    sb.from("exercise_submissions").select("*").limit(5000),
     sb.from("reading_highlights").select("*").order("created_at", { ascending: false }).limit(80),
     sb.from("chapter_polls").select("*").order("created_at", { ascending: true }),
     sb.from("chapter_poll_votes").select("*"),
@@ -1509,3 +1509,19 @@ export async function loadFullWebWorkspace(myUid: string): Promise<WebWorkspaceS
   writeCachedWebWorkspace(myUid, fallbackSnap);
   return fallbackSnap;
 }
+
+export async function saveSingleQuestionAnswer(params: {
+  circleId: string | null;
+  chapterId: string;
+  questionId: string;
+  answer: string;
+}): Promise<void> {
+  const { error } = await server().rpc("save_single_question_answer_rpc", {
+    p_circle_id: params.circleId || null,
+    p_chapter_id: params.chapterId,
+    p_question_id: params.questionId,
+    p_answer: params.answer,
+  });
+  if (error) throw error;
+}
+

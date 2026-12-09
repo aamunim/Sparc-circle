@@ -26,6 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -101,6 +102,7 @@ fun SparcMainScaffold(repository: SparcRepository) {
         }
     }
 
+    val isImeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val hideChrome = isReaderImmersive && currentTab == MainTab.READ
     val localizedUserName = trContent(state.currentUser.name)
     val firstName = remember(localizedUserName, lang) {
@@ -127,6 +129,7 @@ fun SparcMainScaffold(repository: SparcRepository) {
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
+                    .imePadding()
             ) {
                 if (!hideChrome) {
                     Surface(
@@ -314,7 +317,7 @@ fun SparcMainScaffold(repository: SparcRepository) {
                     }
                 }
 
-                if (!hideChrome) {
+                if (!hideChrome && !isImeVisible) {
                     Surface(
                         color = p.card,
                         border = BorderStroke(0.5.dp, p.border),
@@ -391,7 +394,7 @@ fun SparcMainScaffold(repository: SparcRepository) {
             }
 
             fullScreenOverlay?.let { overlayContent ->
-                Box(modifier = Modifier.fillMaxSize()) {
+                Box(modifier = Modifier.fillMaxSize().imePadding()) {
                     overlayContent()
                 }
             }

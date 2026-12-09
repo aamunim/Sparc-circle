@@ -91,6 +91,8 @@ fun LibraryAndReaderScreen(
     var templateInitialChapterNo by remember { mutableIntStateOf(1) }
     var circleInviteBook by remember { mutableStateOf<BookItem?>(null) }
 
+    val canAuthorContent = state.currentUser.role.isMentorOrAdmin
+
     Column(modifier = Modifier.fillMaxSize()) {
         if (subTab == 0) {
             Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
@@ -108,6 +110,7 @@ fun LibraryAndReaderScreen(
         if (subTab == 0) {
             AcademicLibraryCatalogView(
                 books = state.books,
+                canAuthorContent = canAuthorContent,
                 onReadFreeChapter = { book ->
                     selectedBookId = book.id
                     subTab = 1
@@ -115,16 +118,22 @@ fun LibraryAndReaderScreen(
                 onOpenCircleInvite = { book -> circleInviteBook = book },
                 onOrderHardcopy = { book -> orderDialogBook = book },
                 onOpenCloudUpload = { targetBook ->
-                    uploadSheetInitialBook = targetBook
-                    showUploadSheet = true
+                    if (canAuthorContent) {
+                        uploadSheetInitialBook = targetBook
+                        showUploadSheet = true
+                    }
                 },
                 onOpenCurriculumBuilder = { targetBook ->
-                    curriculumSheetBook = targetBook
-                    curriculumInitialChapterNo = 1
+                    if (canAuthorContent) {
+                        curriculumSheetBook = targetBook
+                        curriculumInitialChapterNo = 1
+                    }
                 },
                 onOpenTemplateImport = { targetBook ->
-                    templateImportBook = targetBook
-                    templateInitialChapterNo = 1
+                    if (canAuthorContent) {
+                        templateImportBook = targetBook
+                        templateInitialChapterNo = 1
+                    }
                 }
             )
         } else if (selectedBook != null && selectedBook.chapters.isNotEmpty()) {
@@ -135,16 +144,22 @@ fun LibraryAndReaderScreen(
                 onBackToCatalog = { subTab = 0 },
                 onOpenCircleInvite = { circleInviteBook = selectedBook },
                 onOpenCloudUpload = {
-                    uploadSheetInitialBook = selectedBook
-                    showUploadSheet = true
+                    if (canAuthorContent) {
+                        uploadSheetInitialBook = selectedBook
+                        showUploadSheet = true
+                    }
                 },
                 onOpenCurriculumBuilder = { chNo ->
-                    curriculumSheetBook = selectedBook
-                    curriculumInitialChapterNo = chNo
+                    if (canAuthorContent) {
+                        curriculumSheetBook = selectedBook
+                        curriculumInitialChapterNo = chNo
+                    }
                 },
                 onOpenTemplateImport = { chNo ->
-                    templateImportBook = selectedBook
-                    templateInitialChapterNo = chNo
+                    if (canAuthorContent) {
+                        templateImportBook = selectedBook
+                        templateInitialChapterNo = chNo
+                    }
                 }
             )
         } else {
@@ -155,20 +170,29 @@ fun LibraryAndReaderScreen(
                         style = MaterialTheme.typography.titleMedium
                     )
                     Text(
-                        tr(
-                            "পড়া শুরু করতে আগে ডিজিটাল লাইব্রেরি থেকে নতুন বই/PDF ও অনুশীলনী টেমপ্লেট আপলোড করুন।",
-                            "Upload a book/PDF and exercise template from the Digital Library to begin reading."
-                        ),
+                        if (canAuthorContent) {
+                            tr(
+                                "পড়া শুরু করতে আগে ডিজিটাল লাইব্রেরি থেকে নতুন বই/PDF ও অনুশীলনী টেমপ্লেট আপলোড করুন।",
+                                "Upload a book/PDF and exercise template from the Digital Library to begin reading."
+                            )
+                        } else {
+                            tr(
+                                "অ্যাডমিন বা মেন্টর লাইব্রেরিতে বই প্রকাশ করলে এখানে সাথে সাথে পড়ার জন্য পাওয়া যাবে।",
+                                "Books published by your Mentor or Admin will appear here automatically."
+                            )
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = LocalSparcPalette.current.muted
                     )
-                    SparcPrimaryButton(
-                        text = tr("☁️ নতুন বই / PDF আপলোড করুন", "☁️ Upload New Book / PDF"),
-                        onClick = {
-                            uploadSheetInitialBook = null
-                            showUploadSheet = true
-                        }
-                    )
+                    if (canAuthorContent) {
+                        SparcPrimaryButton(
+                            text = tr("☁️ নতুন বই / PDF আপলোড করুন", "☁️ Upload New Book / PDF"),
+                            onClick = {
+                                uploadSheetInitialBook = null
+                                showUploadSheet = true
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -189,7 +213,7 @@ fun LibraryAndReaderScreen(
         )
     }
 
-    if (showUploadSheet) {
+    if (showUploadSheet && canAuthorContent) {
         CloudMediaUploadBottomSheet(
             books = state.books,
             initialBook = uploadSheetInitialBook,
@@ -198,22 +222,24 @@ fun LibraryAndReaderScreen(
         )
     }
 
-    curriculumSheetBook?.let { targetBook ->
-        ChapterCurriculumBuilderSheet(
-            book = targetBook,
-            initialChapterNo = curriculumInitialChapterNo,
-            repository = repository,
-            onDismiss = { curriculumSheetBook = null }
-        )
-    }
+    if (canAuthorContent) {
+        curriculumSheetBook?.let { targetBook ->
+            ChapterCurriculumBuilderSheet(
+                book = targetBook,
+                initialChapterNo = curriculumInitialChapterNo,
+                repository = repository,
+                onDismiss = { curriculumSheetBook = null }
+            )
+        }
 
-    templateImportBook?.let { targetBook ->
-        ExerciseTemplateImporterSheet(
-            book = targetBook,
-            initialChapterNo = templateInitialChapterNo,
-            repository = repository,
-            onDismiss = { templateImportBook = null }
-        )
+        templateImportBook?.let { targetBook ->
+            ExerciseTemplateImporterSheet(
+                book = targetBook,
+                initialChapterNo = templateInitialChapterNo,
+                repository = repository,
+                onDismiss = { templateImportBook = null }
+            )
+        }
     }
 
     circleInviteBook?.let { targetBook ->
@@ -233,6 +259,7 @@ fun LibraryAndReaderScreen(
 @Composable
 private fun AcademicLibraryCatalogView(
     books: List<BookItem>,
+    canAuthorContent: Boolean,
     onReadFreeChapter: (BookItem) -> Unit,
     onOpenCircleInvite: (BookItem) -> Unit,
     onOrderHardcopy: (BookItem) -> Unit,
@@ -247,48 +274,50 @@ private fun AcademicLibraryCatalogView(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Cloud Supabase Storage Upload & Guest PDF + Template Studio Banner Card
-        item {
-            SparcGradientHeroCard {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = tr("☁️ বই/গবেষণা PDF ও টেমপ্লেট স্টুডিও", "☁️ PDF, Audio & Exercise Template Studio"),
-                            color = Color.White,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 15.5.sp
-                        )
-                        Text(
-                            text = tr(
-                                "যেকোনো লেখক/গবেষকের PDF আপলোড করুন এবং নির্ধারিত টেমপ্লেটে অনুশীলনী যুক্ত করুন",
-                                "Upload author/researcher PDFs & attach exercises via standard template"
-                            ),
-                            color = Color.White.copy(alpha = 0.88f),
-                            fontSize = 12.sp
-                        )
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = Color.White,
-                        modifier = Modifier.clickable { onOpenCloudUpload(null) }
+        // Cloud Storage Upload & Template Studio Banner Card (Mentor / Admin only)
+        if (canAuthorContent) {
+            item {
+                SparcGradientHeroCard {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(Icons.Default.CloudUpload, contentDescription = null, tint = Color(0xFF0F172A), modifier = Modifier.size(17.dp))
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
-                                text = tr("আপলোড", "Upload"),
-                                color = Color(0xFF0F172A),
+                                text = tr("☁️ বই/গবেষণা PDF ও টেমপ্লেট স্টুডিও", "☁️ PDF, Audio & Exercise Template Studio"),
+                                color = Color.White,
                                 fontWeight = FontWeight.ExtraBold,
-                                fontSize = 12.5.sp
+                                fontSize = 15.5.sp
                             )
+                            Text(
+                                text = tr(
+                                    "যেকোনো লেখক/গবেষকের PDF আপলোড করুন এবং নির্ধারিত টেমপ্লেটে অনুশীলনী যুক্ত করুন",
+                                    "Upload author/researcher PDFs & attach exercises via standard template"
+                                ),
+                                color = Color.White.copy(alpha = 0.88f),
+                                fontSize = 12.sp
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = Color.White,
+                            modifier = Modifier.clickable { onOpenCloudUpload(null) }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Default.CloudUpload, contentDescription = null, tint = Color(0xFF0F172A), modifier = Modifier.size(17.dp))
+                                Text(
+                                    text = tr("আপলোড", "Upload"),
+                                    color = Color(0xFF0F172A),
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 12.5.sp
+                                )
+                            }
                         }
                     }
                 }
@@ -304,10 +333,17 @@ private fun AcademicLibraryCatalogView(
                         color = p.text
                     )
                     Text(
-                        tr(
-                            "উপরের 'আপলোড' বাটন বা ওয়েব অ্যাডমিন পোর্টাল থেকে প্রথম বই/প্রবন্ধের PDF ও অনুশীলনী টেমপ্লেট যুক্ত করুন।",
-                            "Use the Upload button above or the Web Admin Portal to publish your first book/PDF and exercise template."
-                        ),
+                        if (canAuthorContent) {
+                            tr(
+                                "উপরের 'আপলোড' বাটন বা ওয়েব অ্যাডমিন পোর্টাল থেকে প্রথম বই/প্রবন্ধের PDF ও অনুশীলনী টেমপ্লেট যুক্ত করুন।",
+                                "Use the Upload button above or the Web Admin Portal to publish your first book/PDF and exercise template."
+                            )
+                        } else {
+                            tr(
+                                "অ্যাডমিন বা মেন্টর নতুন বই প্রকাশ করলে এখানে তালিকাভুক্ত হবে।",
+                                "Published books from your Mentor or Admin will appear here."
+                            )
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = p.muted
                     )
@@ -467,7 +503,7 @@ private fun AcademicLibraryCatalogView(
                     }
                 }
 
-                // Secondary Tools Row: Hardcopy, Template Exercise Upload, Chapter Edit, Cloud PDF/MP3
+                // Secondary Tools Row: Hardcopy (all users) + Authoring tools (Mentor/Admin only)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Surface(
                         shape = RoundedCornerShape(10.dp),
@@ -477,36 +513,38 @@ private fun AcademicLibraryCatalogView(
                             .clickable { onOrderHardcopy(book) }
                     ) {
                         Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 8.dp)) {
-                            Text(tr("হার্ডকপি", "Hardcopy"), color = p.text, fontWeight = FontWeight.SemiBold, fontSize = 11.sp)
+                            Text(tr("📦 প্রিন্টেড হার্ডকপি অর্ডার", "📦 Order Hardcopy"), color = p.text, fontWeight = FontWeight.SemiBold, fontSize = 11.5.sp)
                         }
                     }
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = p.cardAlt,
-                        modifier = Modifier
-                            .weight(1.15f)
-                            .clickable { onOpenTemplateImport(book) }
-                    ) {
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 8.dp)) {
-                            Text(tr("📋 টেমপ্লেট অনুশীলনী", "📋 Template"), color = p.text, fontWeight = FontWeight.SemiBold, fontSize = 11.sp)
+                    if (canAuthorContent) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = p.cardAlt,
+                            modifier = Modifier
+                                .weight(1.15f)
+                                .clickable { onOpenTemplateImport(book) }
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 8.dp)) {
+                                Text(tr("📋 টেমপ্লেট অনুশীলনী", "📋 Template"), color = p.text, fontWeight = FontWeight.SemiBold, fontSize = 11.sp)
+                            }
                         }
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = p.cardAlt,
-                        modifier = Modifier.clickable { onOpenCurriculumBuilder(book) }
-                    ) {
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
-                            Icon(Icons.Default.EditNote, contentDescription = "Customize Chapters", tint = p.text, modifier = Modifier.size(16.dp))
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = p.cardAlt,
+                            modifier = Modifier.clickable { onOpenCurriculumBuilder(book) }
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                                Icon(Icons.Default.EditNote, contentDescription = "Customize Chapters", tint = p.text, modifier = Modifier.size(16.dp))
+                            }
                         }
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = p.cardAlt,
-                        modifier = Modifier.clickable { onOpenCloudUpload(book) }
-                    ) {
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
-                            Icon(Icons.Default.CloudUpload, contentDescription = "Upload PDF/Audio", tint = p.primary, modifier = Modifier.size(16.dp))
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = p.cardAlt,
+                            modifier = Modifier.clickable { onOpenCloudUpload(book) }
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                                Icon(Icons.Default.CloudUpload, contentDescription = "Upload PDF/Audio", tint = p.primary, modifier = Modifier.size(16.dp))
+                            }
                         }
                     }
                 }
@@ -761,6 +799,7 @@ private fun SmartPaperReaderView(
                         paperTheme = ui.readerPaperTheme,
                         fontSizeSp = ui.readerFontSizeSp,
                         lineSpacingMultiplier = ui.readerLineSpacingMultiplier,
+                        canEditText = state.currentUser.role.isMentorOrAdmin,
                         onSaveHighlight = { paraNo, snippet ->
                             repository.addHighlightAndLogReading(
                                 bookId = book.id,
@@ -884,15 +923,16 @@ private fun SmartPaperReaderView(
             }
         }
 
-        // 2. Real Media3 ExoPlayer Audio Summary Waveform Scrubbing Bar
+        // 2. Real Media3 ExoPlayer / Auto-TTS Audio Summary Bar (Explicit mode indicator)
         item {
+            val hasUploadedMp3 = chapter.audioSummaryUrl.startsWith("http") && !chapter.audioSummaryUrl.contains("storage.sparc.org.bd")
             val audioTitle = when {
                 audioController.isTtsSpeaking ->
-                    tr("🗣️ বাংলা/ইংরেজি অডিও রিডার (লাইভ ওয়ার্ড সিঙ্ক)", "🗣️ Live Voice Read-Along")
-                audioController.isStreamingCloudAudio ->
-                    tr("☁️ ক্লাউড বাংলা অডিও সামারি (Live MP3)", "☁️ Cloud Audio Summary (Live MP3)")
+                    tr("🗣️ অটো ভয়েস রিডার চলছে (MP3 ছাড়াই স্বয়ংক্রিয় পাঠ)", "🗣️ Auto Voice Reader Active (Built-in TTS)")
+                hasUploadedMp3 || audioController.isStreamingCloudAudio ->
+                    tr("🎧 রেকর্ডকৃত অধ্যায় অডিও সামারি (MP3)", "🎧 Recorded Chapter Audio Summary (MP3)")
                 else ->
-                    tr("বাংলা অডিও সামারি (ExoPlayer)", "Chapter Audio Summary (ExoPlayer)")
+                    tr("🗣️ অধ্যায় অডিও প্লেয়ার (অটো ভয়েস প্রস্তুত — আলাদা MP3 ঐচ্ছিক)", "🗣️ Chapter Audio (Auto Voice Ready — MP3 Optional)")
             }
             SparcAudioWaveformBar(
                 title = audioTitle,
@@ -1051,28 +1091,71 @@ private fun SmartPaperReaderView(
             }
         }
 
-        // 5. Highlight Privacy Selector & Bite-Sized Flash Notes (Styled dynamically by Reader Paper Theme & Font Size!)
+        // 5A. Bite-Sized Chapter Flash Notes (Key Takeaways)
+        if (chapter.flashNotes.isNotEmpty()) {
+            item {
+                SparcScholarlyCard(containerColor = paperBg) {
+                    Text(
+                        tr("📌 অধ্যায়ের মূল ফ্ল্যাশ-নোটস (Key Takeaways)", "📌 Chapter Key Flash Notes"),
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 14.sp,
+                        color = paperText
+                    )
+                    Text(
+                        trContent(chapter.title),
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 12.sp,
+                        color = paperMuted
+                    )
+                    chapter.flashNotes.forEach { fn ->
+                        Text(
+                            text = "• ${trContent(fn)}",
+                            fontSize = ui.readerFontSizeSp.sp,
+                            lineHeight = (ui.readerFontSizeSp * ui.readerLineSpacingMultiplier).sp,
+                            color = paperText
+                        )
+                    }
+                }
+            }
+        }
+
+        // 5B. Functional Highlight & Note Notebook (Private / Mentor / Group filter + composer)
         item {
-            SparcScholarlyCard(containerColor = paperBg) {
-                Text(
-                    trContent(chapter.title),
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = (ui.readerFontSizeSp + 1).sp,
-                    color = paperText
+            var newNoteDraft by remember(book.id, chapter.chapterNo) { mutableStateOf("") }
+            val chapterHighlights = remember(state.highlights, book.id, chapter.chapterNo) {
+                state.highlights.filter { it.bookId == book.id && it.chapterNo == chapter.chapterNo }
+            }
+            val filteredHighlights = remember(chapterHighlights, selectedPrivacy) {
+                chapterHighlights.filter { it.visibility == selectedPrivacy }
+            }
+            val privacyExplain = when (selectedPrivacy) {
+                HighlightVisibility.PRIVATE -> tr(
+                    "🔒 ব্যক্তিগত নোট: শুধুমাত্র আপনি দেখতে পাবেন (রিভিশন ও নিজের খসড়ার জন্য)।",
+                    "🔒 Private Notes: Visible only to you for personal study & revision."
                 )
+                HighlightVisibility.SUPERVISOR -> tr(
+                    "🎓 মেন্টর নোট: আপনি এবং আপনার সার্কেল মেন্টর দেখতে পাবেন (প্রশ্ন বা পরামর্শের জন্য)।",
+                    "🎓 Mentor Notes: Shared privately between you and your Circle Mentor."
+                )
+                HighlightVisibility.GROUP -> tr(
+                    "👥 গ্রুপ নোট: স্টাডি সার্কেলের সব সহপাঠীর সাথে শেয়ার করা হাইলাইট ও উদ্ধৃতি।",
+                    "👥 Group Notes: Shared highlights & reflections visible to your Study Circle peers."
+                )
+            }
+
+            SparcScholarlyCard {
                 Text(
-                    tr("হাইলাইট প্রাইভেসি কন্ট্রোল ও ফ্ল্যাশ-নোটস", "Highlight Privacy Control & Flash Notes"),
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 13.sp,
-                    color = paperMuted
+                    tr("🖍️ হাইলাইট ও নোটবুক (Private • Mentor • Group)", "🖍️ Reading Highlights & Notes"),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = p.text
                 )
 
                 Surface(shape = RoundedCornerShape(12.dp), color = p.cardAlt) {
                     Row(modifier = Modifier.padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         listOf(
-                            HighlightVisibility.PRIVATE to tr("ব্যক্তিগত", "Private"),
-                            HighlightVisibility.SUPERVISOR to tr("মেন্টর", "Mentor"),
-                            HighlightVisibility.GROUP to tr("গ্রুপ", "Group")
+                            HighlightVisibility.PRIVATE to tr("ব্যক্তিগত (${chapterHighlights.count { it.visibility == HighlightVisibility.PRIVATE }})", "Private (${chapterHighlights.count { it.visibility == HighlightVisibility.PRIVATE }})"),
+                            HighlightVisibility.SUPERVISOR to tr("মেন্টর (${chapterHighlights.count { it.visibility == HighlightVisibility.SUPERVISOR }})", "Mentor (${chapterHighlights.count { it.visibility == HighlightVisibility.SUPERVISOR }})"),
+                            HighlightVisibility.GROUP to tr("গ্রুপ (${chapterHighlights.count { it.visibility == HighlightVisibility.GROUP }})", "Group (${chapterHighlights.count { it.visibility == HighlightVisibility.GROUP }})")
                         ).forEach { (vis, label) ->
                             val active = selectedPrivacy == vis
                             Box(
@@ -1080,39 +1163,122 @@ private fun SmartPaperReaderView(
                                     .weight(1f)
                                     .clip(RoundedCornerShape(9.dp))
                                     .background(if (active) p.primary else Color.Transparent)
-                                    .clickable {
-                                        selectedPrivacy = vis
-                                        repository.addHighlightAndLogReading(
-                                            bookId = book.id,
-                                            chapterNo = chapter.chapterNo,
-                                            pageNo = 4,
-                                            selectedText = activeQuote,
-                                            note = "Cite in proposal",
-                                            isUnderline = false,
-                                            visibility = vis
-                                        )
-                                    }
-                                    .padding(vertical = 6.dp),
+                                    .clickable { selectedPrivacy = vis }
+                                    .padding(vertical = 7.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     label,
                                     color = if (active) Color.White else p.muted,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Bold
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
                                 )
                             }
                         }
                     }
                 }
 
-                chapter.flashNotes.forEach { fn ->
-                    Text(
-                        text = "• ${trContent(fn)}",
-                        fontSize = ui.readerFontSizeSp.sp,
-                        lineHeight = (ui.readerFontSizeSp * ui.readerLineSpacingMultiplier).sp,
-                        color = paperText
+                Text(
+                    text = privacyExplain,
+                    fontSize = 11.5.sp,
+                    color = p.muted
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = newNoteDraft,
+                        onValueChange = { newNoteDraft = it },
+                        placeholder = {
+                            Text(
+                                tr("এই অধ্যায়ের মূল পয়েন্ট বা প্রশ্ন নোট করুন...", "Write a note or quote for this tab..."),
+                                fontSize = 12.sp
+                            )
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
                     )
+                    Button(
+                        onClick = {
+                            val clean = newNoteDraft.trim()
+                            if (clean.isNotBlank()) {
+                                repository.addHighlightAndLogReading(
+                                    bookId = book.id,
+                                    chapterNo = chapter.chapterNo,
+                                    pageNo = ui.lastPdfPageByBookId[book.id] ?: 1,
+                                    selectedText = clean,
+                                    note = "Chapter ${chapter.chapterNo} Note",
+                                    isUnderline = false,
+                                    visibility = selectedPrivacy
+                                )
+                                newNoteDraft = ""
+                            }
+                        },
+                        enabled = newNoteDraft.isNotBlank(),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = p.primary)
+                    ) {
+                        Text(tr("সেভ", "Save"), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                if (filteredHighlights.isEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = p.cardAlt,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = tr(
+                                "এই ক্যাটাগরিতে এখনো কোনো হাইলাইট বা নোট নেই। উপরে লিখে 'সেভ' চাপুন অথবা PDF/Read-Along থেকে হাইলাইট করুন।",
+                                "No highlights or notes in this tab yet. Save a note above or highlight text while reading."
+                            ),
+                            fontSize = 12.sp,
+                            color = p.muted,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        filteredHighlights.take(10).forEach { hl ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = p.cardAlt,
+                                border = BorderStroke(0.5.dp, p.border),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Text(
+                                        text = "${trContent(hl.userName)} • ${tr("পৃষ্ঠা", "p.")} ${hl.pageNo}",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = p.primary
+                                    )
+                                    Text(
+                                        text = "“${trContent(hl.highlightedText)}”",
+                                        fontSize = 13.sp,
+                                        color = p.text,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    if (hl.note.isNotBlank() && hl.note != hl.highlightedText) {
+                                        Text(
+                                            text = trContent(hl.note),
+                                            fontSize = 11.5.sp,
+                                            color = p.muted
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1165,6 +1331,8 @@ private fun ChapterCurriculumBuilderSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
                 .heightIn(max = 640.dp)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 10.dp),
@@ -1372,6 +1540,8 @@ private fun CloudMediaUploadBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
                 .heightIn(max = 660.dp)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 10.dp),
@@ -1816,6 +1986,8 @@ private fun BookCircleAndInviteBottomSheet(
         LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
                 .heightIn(max = 650.dp)
                 .padding(horizontal = 20.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),

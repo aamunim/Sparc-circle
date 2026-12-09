@@ -62,6 +62,7 @@ fun SynchronizedTextReaderCard(
     paperTheme: ReaderPaperTheme,
     fontSizeSp: Int,
     lineSpacingMultiplier: Float,
+    canEditText: Boolean = false,
     onSaveHighlight: (paragraphNo: Int, snippet: String) -> Unit,
     onSaveEditedText: (chapterTitle: String, contentMode: String, fullText: String, subtitleRaw: String) -> Unit
 ) {
@@ -168,19 +169,21 @@ fun SynchronizedTextReaderCard(
                     color = p.muted
                 )
             }
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = p.cardAlt,
-                border = BorderStroke(1.dp, p.border),
-                modifier = Modifier.clickable { showEditSheet = true }
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+            if (canEditText) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = p.cardAlt,
+                    border = BorderStroke(1.dp, p.border),
+                    modifier = Modifier.clickable { showEditSheet = true }
                 ) {
-                    Icon(Icons.Default.EditNote, contentDescription = null, tint = p.primary, modifier = Modifier.size(15.dp))
-                    Text(tr("টেক্সট এডিট", "Edit Text"), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = p.primary)
+                    Row(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(Icons.Default.EditNote, contentDescription = null, tint = p.primary, modifier = Modifier.size(15.dp))
+                        Text(tr("টেক্সট এডিট", "Edit Text"), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = p.primary)
+                    }
                 }
             }
         }
@@ -278,7 +281,11 @@ fun SynchronizedTextReaderCard(
             if (paragraphs.isEmpty()) {
                 Box(modifier = Modifier.padding(20.dp), contentAlignment = Alignment.Center) {
                     Text(
-                        tr("এই অধ্যায়ে এখনো টেক্সট যুক্ত হয়নি। উপরের 'টেক্সট এডিট' বাটনে ট্যাপ করে টেক্সট যোগ করুন।", "No direct text yet. Tap 'Edit Text' above to paste or upload chapter text."),
+                        if (canEditText) {
+                            tr("এই অধ্যায়ে এখনো টেক্সট যুক্ত হয়নি। উপরের 'টেক্সট এডিট' বাটনে ট্যাপ করে টেক্সট যোগ করুন।", "No direct text yet. Tap 'Edit Text' above to paste or upload chapter text.")
+                        } else {
+                            tr("এই অধ্যায়টি মূল PDF মোডে প্রকাশিত। পড়ার জন্য পাশের 'মূল PDF ভিউয়ার' ট্যাবে যান।", "This chapter is published in PDF mode. Switch to the 'PDF Viewer' tab above to read.")
+                        },
                         color = paperMuted,
                         fontSize = 13.sp
                     )
@@ -431,7 +438,7 @@ fun SynchronizedTextReaderCard(
         }
     }
 
-    if (showEditSheet) {
+    if (showEditSheet && canEditText) {
         DirectChapterTextEditorSheet(
             bookTitle = bookTitle,
             chapter = chapter,
@@ -493,6 +500,7 @@ private fun DirectChapterTextEditorSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .imePadding()
                 .heightIn(max = 640.dp)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 10.dp),

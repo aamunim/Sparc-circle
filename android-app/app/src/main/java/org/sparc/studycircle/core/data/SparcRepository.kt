@@ -1699,7 +1699,10 @@ class SparcRepository(
         question: AssessmentQuestion,
         answer: String
     ): InstantQuestionCheckOutcome {
-        if (chapter.quizMode != QuizReleaseMode.INSTANT_PER_QUESTION && !chapter.isAnswerReleased()) {
+        val currentVal = _state.value
+        val myProg = currentVal.myChapterProgress[chapter.chapterNo]
+        val hasSubmittedChapter = myProg != null && myProg.stage.step >= ProgressStage.EXERCISES_SUBMITTED.step
+        if (!currentVal.currentUser.role.isMentorOrAdmin && (!hasSubmittedChapter || !chapter.isAnswerReleased())) {
             return InstantQuestionCheckOutcome(locked = true)
         }
         val remote = supabaseClient.checkSingleQuestionInstantRemote(question.id, answer).getOrNull()
@@ -1733,6 +1736,52 @@ class SparcRepository(
             explanationEn = question.explanationEn,
             modelPoints = question.supervisorModelPoints
         )
+    }
+
+    fun submitSingleQuestionAnswer(
+        chapter: ChapterItem,
+        question: AssessmentQuestion,
+        answer: String
+    ) {
+        val cleanAnswer = answer.trim()
+        if (cleanAnswer.isBlank()) return
+        val currentVal = _state.value
+        val circleId = currentVal.circles.find { it.id == currentVal.activeCircleId && it.bookId == chapter.bookId }?.id
+            ?: currentVal.circles.find { it.bookId == chapter.bookId && currentVal.currentUser.id in it.memberIds }?.id
+            ?: currentVal.circles.find { it.bookId == chapter.bookId }?.id
+            ?: currentVal.activeCircleId
+            ?: currentVal.circles.firstOrNull()?.id.orEmpty()
+
+        _state.update { s ->
+            val existing = s.myChapterProgress[chapter.chapterNo] ?: ChapterProgressState(
+                id = UUID.randomUUID().toString(),
+                circleId = circleId,
+                userId = s.currentUser.id,
+                chapterNo = chapter.chapterNo
+            )
+            val nextStage = if (existing.stage == ProgressStage.NOT_STARTED) {
+                ProgressStage.READING_IN_PROGRESS
+            } else {
+                existing.stage
+            }
+            val updated = existing.copy(
+                stage = nextStage,
+                submittedAnswers = existing.submittedAnswers + (question.id to cleanAnswer)
+            )
+            s.copy(
+                activeCircleId = circleId.ifBlank { s.activeCircleId },
+                myChapterProgress = s.myChapterProgress + (chapter.chapterNo to updated)
+            )
+        }
+
+        launchRemoteSync {
+            supabaseClient.saveSingleQuestionAnswerRemote(
+                circleId = circleId,
+                chapterId = chapter.id,
+                questionId = question.id,
+                answer = cleanAnswer
+            ).getOrThrow()
+        }
     }
 
     fun updateChapterQuizSettings(
@@ -2412,6 +2461,16 @@ class SparcRepository(
         contentMode: String = "pdf",
         subtitleRaw: String = ""
     ): Result<Unit> {
+        if (!_state.value.currentUser.role.isMentorOrAdmin) {
+            return Result.failure(
+                IllegalAccessException(
+                    msg(
+                        "শুধুমাত্র অ্যাডমিন বা মেন্টর লাইব্রেরি বই ও টেমপ্লেট আপলোড করতে পারেন।",
+                        "Only Mentors or Admins can upload library books and exercise templates."
+                    )
+                )
+            )
+        }
         val hasDirectText = directTextContent.isNotBlank() || subtitleRaw.isNotBlank()
         if (pdfBytes == null && audioBytes == null && exerciseTemplateRaw.isNullOrBlank() && !hasDirectText) {
             return Result.failure(
@@ -2568,6 +2627,17 @@ class SparcRepository(
         fullTextContent: String,
         subtitleRaw: String = ""
     ) {
+        if (!_state.value.currentUser.role.isMentorOrAdmin) {
+            _state.update {
+                it.copy(
+                    statusBannerMessage = msg(
+                        "শুধুমাত্র অ্যাডমিন বা মেন্টর অধ্যায়ের টেক্সট এডিট করতে পারেন।",
+                        "Only Mentors or Admins can edit chapter text."
+                    )
+                )
+            }
+            return
+        }
         val safeCh = chapterNo.coerceAtLeast(1)
         val parsedSub = if (subtitleRaw.isNotBlank()) {
             runCatching { org.sparc.studycircle.core.domain.WordSyncEngine.parseSubtitleToWordTimestamps(subtitleRaw) }.getOrNull()
@@ -2646,6 +2716,16 @@ class SparcRepository(
         rawTemplate: String,
         replaceExistingQuestions: Boolean = false
     ): Result<Int> {
+        if (!_state.value.currentUser.role.isMentorOrAdmin) {
+            return Result.failure(
+                IllegalAccessException(
+                    msg(
+                        "শুধুমাত্র অ্যাডমিন বা মেন্টর অনুশীলনী টেমপ্লেট আপলোড করতে পারেন।",
+                        "Only Mentors or Admins can import exercise templates."
+                    )
+                )
+            )
+        }
         val parsedRes = org.sparc.studycircle.core.domain.ExerciseTemplateParser.parse(rawTemplate)
         if (parsedRes.isFailure) return Result.failure(parsedRes.exceptionOrNull()!!)
         val baseParsed = parsedRes.getOrThrow()
@@ -2768,6 +2848,7 @@ class SparcRepository(
         minWords: Int,
         maxWords: Int
     ) {
+        if (!_state.value.currentUser.role.isMentorOrAdmin) return
         val safeNo = chapterNo.coerceAtLeast(1)
         val safePages = totalPages.coerceAtLeast(1)
         val safeMin = minWords.coerceAtLeast(50)
@@ -2856,6 +2937,7 @@ class SparcRepository(
         explanationBn: String,
         modelPoints: List<String>
     ) {
+        if (!_state.value.currentUser.role.isMentorOrAdmin) return
         if (promptBn.isBlank()) return
         val safeNo = chapterNo.coerceAtLeast(1)
         val cleanOpts = options.map { it.trim() }.filter { it.isNotBlank() }

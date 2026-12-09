@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BookPlus, Edit3, FileQuestion, FileSpreadsheet, Headphones, Layers, Plus, Trash2 } from "lucide-react";
+import { BookPlus, Edit3, FileQuestion, FileSpreadsheet, Headphones, HelpCircle, Layers, Plus, Trash2 } from "lucide-react";
 import { friendlyError, server } from "@/lib/server";
 import { AI_GENERATOR_PROMPT_BN, parseTemplate, ParsedTemplate, SAMPLE_TEMPLATE_BN } from "@/lib/templateParser";
 import {
@@ -13,7 +13,7 @@ import {
   splitTextIntoParagraphs,
   WordCue,
 } from "@/lib/wordSync";
-import { Btn, Card, Empty, ErrorBox, Loading, Pill, SectionTitle, inputCls } from "@/components/ui";
+import { Btn, Card, Drawer, Empty, ErrorBox, Loading, Pill, SectionTitle, inputCls } from "@/components/ui";
 import ExcelBookImporter from "@/components/tabs/ExcelBookImporter";
 import QuizPublishConsoleCard from "@/components/tabs/QuizPublishConsoleCard";
 import type { TabProps } from "@/components/SparcAdminPortal";
@@ -95,6 +95,7 @@ export default function LibraryTab({ me, notify }: TabProps) {
   const [selectedBookId, setSelectedBookId] = useState<string>("");
   const [selectedChapterNo, setSelectedChapterNo] = useState<number>(1);
   const [editingBook, setEditingBook] = useState<BookRow | null>(null);
+  const [guideOpen, setGuideOpen] = useState<boolean>(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -206,7 +207,65 @@ export default function LibraryTab({ me, notify }: TabProps) {
             কুইজ মোড, পাবলিশ ও প্রশ্ন ইমপোর্ট
           </SubNavBtn>
         )}
+        <button
+          type="button"
+          onClick={() => setGuideOpen(true)}
+          className="ml-auto inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold bg-amber-50 border border-amber-200 text-amber-950 hover:bg-amber-100 transition cursor-pointer"
+        >
+          <HelpCircle className="w-3.5 h-3.5" /> 📘 ৫-ট্যাব স্টুডিও গাইড
+        </button>
       </div>
+
+      <Drawer
+        open={guideOpen}
+        onClose={() => setGuideOpen(false)}
+        title="📘 লাইব্রেরি স্টুডিওর ৫টি ট্যাব ও গবেষক ভিউ গাইডলাইন"
+      >
+        <div className="space-y-4 text-xs leading-relaxed text-ink">
+          <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-950 space-y-1">
+            <p className="font-extrabold text-sm">দ্রুত কাজের নিয়ম (৩ মিনিটে নতুন বই প্রকাশ):</p>
+            <p>
+              • একসাথে পুরো বই, সব অধ্যায় ও প্রশ্ন তুলতে <strong>২ নং ট্যাব (মাস্টার এক্সেল ইম্পোর্ট)</strong> ব্যবহার করুন।<br />
+              • আলাদাভাবে কোনো অধ্যায়ের PDF/টেক্সট/অডিও/ফ্ল্যাশ নোট দিতে <strong>৪ নং ট্যাব</strong> এবং প্রশ্নপত্র ও উত্তর লক নিয়ন্ত্রণ করতে <strong>৫ নং ট্যাব</strong> ব্যবহার করুন।
+            </p>
+          </div>
+
+          <div className="space-y-2.5">
+            <h4 className="font-extrabold text-sm text-ink">১. উপরের ৫টি ট্যাবের মূল কাজ</h4>
+            <div className="p-3 rounded-xl border border-line bg-surface-2 space-y-1">
+              <p className="font-bold">① বই ও সব অধ্যায় তালিকা</p>
+              <p className="text-muted">সব প্রকাশিত বই ও অধ্যায়ের তালিকা। এখান থেকেই বই এডিট/ডিলিট অথবা নির্দিষ্ট অধ্যায়ের পাশে <em>কনটেন্ট এডিট</em> বা <em>কুইজ যোগ</em> বাটনে যাওয়া যায়।</p>
+            </div>
+            <div className="p-3 rounded-xl border border-line bg-surface-2 space-y-1">
+              <p className="font-bold">② 📊 মাস্টার এক্সেল (.xlsx) ইম্পোর্ট</p>
+              <p className="text-muted">৭-শিটের SPARC Excel ফাইল ও বইয়ের PDF দিলে এক ক্লিকেই বই, সব অধ্যায় (১..N), ফ্ল্যাশ নোট, অনুশীলনী প্রশ্ন ও রাইটিং টাস্ক প্রকাশ হয়ে যায়।</p>
+            </div>
+            <div className="p-3 rounded-xl border border-line bg-surface-2 space-y-1">
+              <p className="font-bold">③ + নতুন বই ও একসাথে বহু-অধ্যায় প্রকাশ (শুধু অ্যাডমিন)</p>
+              <p className="text-muted">এক্সেল ছাড়া ম্যানুয়ালি নতুন বইয়ের নাম, লেখক, হার্ডকপি মূল্য, মূল PDF এবং একসাথে একাধিক অধ্যায় তৈরি করার ফর্ম।</p>
+            </div>
+            <div className="p-3 rounded-xl border border-line bg-surface-2 space-y-1">
+              <p className="font-bold">④ 🎧 অধ্যায় আপলোডার (অধ্যায় ১..N) ও অডিও সিঙ্ক</p>
+              <p className="text-muted">নির্দিষ্ট অধ্যায়ের কনটেন্ট মোড (শুধু PDF / শুধু টেক্সট / হাইব্রিড), অধ্যায়ের আলাদা PDF, ঐচ্ছিক MP3 অডিও, ফ্ল্যাশ নোট এবং গবেষণা রাইটিং প্রম্পট সেভ করার জায়গা। (MP3 না দিলেও ফোনের অটো ভয়েস রিডার কাজ করে।)</p>
+            </div>
+            <div className="p-3 rounded-xl border border-line bg-surface-2 space-y-1">
+              <p className="font-bold">⑤ ❓ কুইজ মোড, পাবলিশ ও প্রশ্ন ইমপোর্ট</p>
+              <p className="text-muted">কুইজের উত্তর চূড়ান্ত সাবমিটের আগে বা মেন্টর পাবলিশ করার আগে লক রাখা, টাইমার ও শাফল সেট করা, লকড উত্তরপত্র ১ ক্লিকে রিলিজ করা এবং টেমপ্লেট থেকে প্রশ্ন ইমপোর্ট করার কনসোল।</p>
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <h4 className="font-extrabold text-sm text-ink">২. কোথায় কী আপলোড করলে গবেষক অ্যাপের কোথায় দেখবেন?</h4>
+            <ul className="list-disc pl-4 space-y-1.5 text-muted">
+              <li><strong className="text-ink">বইয়ের নাম, লেখক, মূল্য ও মূল PDF:</strong> গবেষকের <code>Read → Digital Library</code> কার্ডে, <code>Hardcopy</code> অর্ডারে এবং <code>Today</code> ড্যাশবোর্ডে দেখাবে।</li>
+              <li><strong className="text-ink">অধ্যায়ের আলাদা PDF / Read-Along টেক্সট:</strong> গবেষক বই খুলে ওই অধ্যায় সিলেক্ট করলে <code>PDF Viewer</code> বা <code>Read-Along Text</code>-এ পড়বেন (সাধারণ গবেষকের কাছে কোনো এডিট বা টেমপ্লেট আপলোড অপশন থাকবে না)।</li>
+              <li><strong className="text-ink">MP3 অডিও ও ফ্ল্যাশ নোট:</strong> রিডারের নিচের অডিও প্লেয়ারে এবং <code>Key Flash Notes</code> ও <code>Practice Flashcards</code>-এ দেখাবে।</li>
+              <li><strong className="text-ink">রাইটিং টাস্ক প্রম্পট ও শব্দসীমা:</strong> গবেষকের <code>Me → Research Studio</code>-তে অ্যাসাইনমেন্ট হিসেবে যাবে; জমা দিলে অ্যাডমিন প্যানেলের <code>মেন্টর মূল্যায়ন কিউ</code>-তে আসবে।</li>
+              <li><strong className="text-ink">কুইজ প্রশ্ন ও উত্তরপত্র লক:</strong> গবেষকের <code>Practice → Reading Practice</code>-এ প্রতিটি প্রশ্ন আলাদাভাবে সাবমিট করা যাবে এবং চূড়ান্ত জমা/পাবলিশের আগে সঠিক উত্তর সম্পূর্ণ গোপন থাকবে।</li>
+            </ul>
+          </div>
+        </div>
+      </Drawer>
 
       <ErrorBox message={err} />
 

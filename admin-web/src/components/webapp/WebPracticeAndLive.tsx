@@ -25,6 +25,7 @@ import {
 import { friendlyError, server, shortDate } from "@/lib/server";
 import {
   computeCircleChapterGate,
+  saveSingleQuestionAnswer,
   type AppLang,
   type ProgressStage,
   type QuizReleaseMode,
@@ -339,6 +340,8 @@ export default function WebPracticeAndLive({
   const [flaggedIds, setFlaggedIds] = useState<Record<string, boolean>>({});
   const [instantFeedbackByQ, setInstantFeedbackByQ] = useState<Record<string, InstantCheckResult>>({});
   const [checkingInstantQId, setCheckingInstantQId] = useState<string>("");
+  const [submittedQuestionIds, setSubmittedQuestionIds] = useState<Record<string, boolean>>({});
+  const [savingQuestionId, setSavingQuestionId] = useState<string>("");
   const [resultFilter, setResultFilter] = useState<"all" | "wrong" | "lo">("all");
 
   const [checkedSections, setCheckedSections] = useState<string[]>([]);
@@ -451,7 +454,7 @@ export default function WebPracticeAndLive({
     currentProgress?.status === "Exercises Submitted" ||
     currentProgress?.status === "Learning Verified";
 
-  const quizMode: QuizReleaseMode = activeChapter?.quizMode ?? "instant_per_question";
+  const quizMode: QuizReleaseMode = activeChapter?.quizMode ?? "instant_on_submit";
   const isAnswerReleased = useMemo(() => {
     if (!activeChapter) return true;
     if (quizMode !== "delayed_publish") return true;
@@ -464,8 +467,15 @@ export default function WebPracticeAndLive({
 
   // Reset per-chapter state cleanly when switching chapters
   useEffect(() => {
+    const initialAns = currentProgress?.submittedAnswers ?? {};
     setCheckedSections(currentProgress?.completedSections ?? []);
-    setAnswers(currentProgress?.submittedAnswers ?? {});
+    setAnswers(initialAns);
+    const savedMap: Record<string, boolean> = {};
+    Object.entries(initialAns).forEach(([qid, val]) => {
+      if ((val ?? "").trim()) savedMap[qid] = true;
+    });
+    setSubmittedQuestionIds(savedMap);
+    setInstantFeedbackByQ({});
     setCurrentIdx(0);
     setReattemptMode(false);
     setRemainingTimerSec(null);
@@ -483,6 +493,13 @@ export default function WebPracticeAndLive({
   useEffect(() => {
     if (currentProgress?.submittedAnswers && Object.keys(currentProgress.submittedAnswers).length > 0) {
       setAnswers((prev) => ({ ...currentProgress.submittedAnswers, ...prev }));
+      setSubmittedQuestionIds((prev) => {
+        const next = { ...prev };
+        Object.entries(currentProgress.submittedAnswers).forEach(([qid, val]) => {
+          if ((val ?? "").trim()) next[qid] = true;
+        });
+        return next;
+      });
     }
   }, [currentProgress?.submittedAnswers]);
 
@@ -591,30 +608,35 @@ export default function WebPracticeAndLive({
     }
   };
 
-  const checkSingleQuestionNow = async (q: WebQuestion, andAdvance = false) => {
+  const submitSingleQuestionNow = async (q: WebQuestion, andAdvance = false) => {
+    if (!activeChapter) return;
     const val = (answers[q.id] ?? "").trim();
     if (!val) {
-      notify("উত্তর যাচাই করার আগে আপনার উত্তর লিখুন বা নির্বাচন করুন।", "err");
+      notify(isBn ? "সাবমিট করার আগে আপনার উত্তর লিখুন বা নির্বাচন করুন।" : "Please enter or select an answer before submitting.", "err");
       return;
     }
-    setCheckingInstantQId(q.id);
+    setSavingQuestionId(q.id);
     try {
-      const { data, error } = await server().rpc("check_single_question_instant_rpc", {
-        p_question_id: q.id,
-        p_answer: val,
-      });
-      if (error) throw error;
-      const res = data as InstantCheckResult;
-      setInstantFeedbackByQ((prev) => ({ ...prev, [q.id]: res }));
-      if (andAdvance && activeChapter && currentIdx < activeChapter.questions.length - 1) {
+      if (myUid) {
+        const cid = await ensureCircleForBook();
+        await saveSingleQuestionAnswer({
+          circleId: cid,
+          chapterId: activeChapter.id,
+          questionId: q.id,
+          answer: val,
+        });
+      }
+      setSubmittedQuestionIds((prev) => ({ ...prev, [q.id]: true }));
+      notify(isBn ? "✓ এই প্রশ্নের উত্তর সাবমিট ও সংরক্ষিত হয়েছে।" : "✓ Answer submitted and saved.", "ok");
+      if (andAdvance && viewMode === "card" && currentIdx < activeChapter.questions.length - 1) {
         window.setTimeout(() => {
           setCurrentIdx((i) => Math.min(i + 1, activeChapter.questions.length - 1));
-        }, 900);
+        }, 260);
       }
     } catch (e) {
       notify(friendlyError(e), "err");
     } finally {
-      setCheckingInstantQId("");
+      setSavingQuestionId("");
     }
   };
 
@@ -918,17 +940,20 @@ export default function WebPracticeAndLive({
 
   // Interactive Question Body Renderer (Inline Fill-in-Blank, Visual Connector Matching, Shuffled MCQ, etc.)
   const renderInteractiveQuestionCard = (q: WebQuestion, showHeader = true) => {
+    const seqIdx = questions.findIndex((item) => item.id === q.id);
+    const displayNo = seqIdx >= 0 ? seqIdx + 1 : q.questionNo;
     const cat = resolveQuestionCategory(q);
     const meta = QUESTION_TYPE_META[cat] ?? QUESTION_TYPE_META.short_answer;
     const val = answers[q.id] ?? "";
-    const locked = isSubmitted && !(reattemptMode && q.isAutoScored);
+    const chapterLocked = isSubmitted && !(reattemptMode && q.isAutoScored);
+    const isIndividuallySubmitted = Boolean(submittedQuestionIds[q.id]) && !chapterLocked;
+    const locked = chapterLocked || isIndividuallySubmitted;
     const primaryBn = cleanPrimaryPromptBn(q);
     const showEn = Boolean(q.promptEn && q.promptEn.trim() && q.promptEn.trim() !== primaryBn);
-    const instantRes = instantFeedbackByQ[q.id];
     const awarded =
-      isSubmitted && isAnswerReleased
+      isSubmitted && isAnswerReleased && !reattemptMode
         ? currentProgress?.awardedMarksByQId?.[q.id]
-        : instantRes?.awarded_marks ?? undefined;
+        : undefined;
 
     const diff = (q.difficulty ?? "Moderate").toLowerCase();
     const diffLabel = diff.includes("easy")
@@ -950,7 +975,7 @@ export default function WebPracticeAndLive({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="px-2.5 py-0.5 rounded-full text-xs font-extrabold bg-[#0F5132] text-white">
-                প্রশ্ন {q.questionNo}
+                {isBn ? `প্রশ্ন ${displayNo}` : `Q${displayNo}`}
               </span>
               <Pill tone={q.isAutoScored ? "emerald" : "blue"}>
                 {meta.emoji} অংশ {q.sectionCode}: {meta.bn}
@@ -1251,35 +1276,49 @@ export default function WebPracticeAndLive({
           </div>
         )}
 
-        {/* Instant Per-Question Feedback Banner (Mode 1) */}
-        {instantRes && !instantRes.locked && !isSubmitted && (
-          <div
-            className={`p-3.5 rounded-2xl border text-xs space-y-1 ${
-              instantRes.is_correct
-                ? "bg-emerald-50 border-emerald-300 text-emerald-950"
-                : "bg-amber-50 border-amber-300 text-amber-950"
-            }`}
-          >
-            <p className="font-extrabold text-sm">
-              {!instantRes.is_auto_scored
-                ? "💡 আপনার বিশ্লেষণী খসড়া নোট করা হয়েছে (চূড়ান্ত জমা দিলে মেন্টর মূল্যায়ন করবেন)"
-                : instantRes.is_correct
-                ? `✅ সঠিক উত্তর! (+${instantRes.awarded_marks}/${instantRes.max_marks})`
-                : `💡 সঠিক উত্তর: ${instantRes.correct_answer.replace(/\|/g, " অথবা ")}`}
-            </p>
-            {instantRes.explanation_bn && <p className="leading-relaxed">{instantRes.explanation_bn}</p>}
-            {instantRes.model_points?.length > 0 && (
-              <ul className="list-disc pl-4 space-y-0.5 pt-1">
-                {instantRes.model_points.map((mp, idx) => (
-                  <li key={idx}>{mp}</li>
-                ))}
-              </ul>
+        {/* Per-Question Individual Submit Bar (Answer strictly hidden until final release) */}
+        {!chapterLocked && (
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+            {isIndividuallySubmitted ? (
+              <>
+                <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-bold text-[#0F5132]">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  {isBn ? "উত্তর সাবমিট ও সংরক্ষিত (সঠিক উত্তর চূড়ান্ত জমার পর দেখাবে)" : "Answer submitted & saved (correct answer hidden until final release)"}
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSubmittedQuestionIds((prev) => {
+                      const next = { ...prev };
+                      delete next[q.id];
+                      return next;
+                    })
+                  }
+                  className="px-3 py-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer"
+                >
+                  {isBn ? "✏️ উত্তর পরিবর্তন করুন" : "✏️ Edit Answer"}
+                </button>
+              </>
+            ) : (
+              <>
+                <span className="text-[11px] text-slate-500">
+                  {isBn ? "🔒 উত্তর গোপন রাখা হয়েছে — আপনার উত্তর লিখে সাবমিট চাপুন" : "🔒 Answer key is hidden — enter your response and submit"}
+                </span>
+                <Btn
+                  busy={savingQuestionId === q.id}
+                  disabled={!val.trim()}
+                  onClick={() => void submitSingleQuestionNow(q, viewMode === "card")}
+                >
+                  {isBn ? "✓ উত্তর সাবমিট করুন" : "✓ Submit Answer"}
+                </Btn>
+              </>
             )}
           </div>
         )}
 
-        {/* Unlocked Answer Key after Submit (Only when Answer Key is Released!) */}
+        {/* Unlocked Answer Key after Submit (Only when Final Submission is Done & Answer Key is Released!) */}
         {isSubmitted &&
+          !reattemptMode &&
           isAnswerReleased &&
           (q.correctAnswer || q.explanationBn || q.explanationEn || q.modelPoints.length > 0) && (
             <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-xs space-y-1.5">
@@ -1317,13 +1356,11 @@ export default function WebPracticeAndLive({
       : 75;
 
   const modeBadgeLabel =
-    quizMode === "instant_per_question"
-      ? "⚡ কুইজ মোড: সাথে সাথে উত্তর দেখা যাবে (Instant Feedback)"
-      : quizMode === "instant_on_submit"
-      ? "📊 কুইজ মোড: সাবমিটের সাথে সাথে ফলাফল (Instant Exam)"
-      : isAnswerReleased
-      ? "🔓 কুইজ মোড: উত্তরপত্র প্রকাশিত হয়েছে"
-      : "🔒 কুইজ মোড: উত্তর পরে পাবলিশ হবে (Locked Exam)";
+    quizMode === "delayed_publish"
+      ? isAnswerReleased
+        ? "🔓 কুইজ মোড: উত্তরপত্র প্রকাশিত হয়েছে"
+        : "🔒 কুইজ মোড: উত্তর পরে পাবলিশ হবে (Locked Exam)"
+      : "🔒 কুইজ মোড: চূড়ান্ত সাবমিটের আগ পর্যন্ত উত্তর গোপন";
 
   return (
     <div className="max-w-6xl mx-auto space-y-5">
@@ -1657,6 +1694,7 @@ export default function WebPracticeAndLive({
                 {questions.map((q, idx) => {
                   const isCur = viewMode === "card" && idx === currentIdx;
                   const isFlagged = Boolean(flaggedIds[q.id]);
+                  const isQSubmitted = Boolean(submittedQuestionIds[q.id]);
                   const hasAns = Boolean((answers[q.id] ?? "").trim());
                   return (
                     <button
@@ -1671,13 +1709,15 @@ export default function WebPracticeAndLive({
                           ? "bg-[#0F5132] text-white shadow-xs ring-2 ring-emerald-300"
                           : isFlagged
                           ? "bg-amber-500 text-white"
-                          : hasAns
+                          : isQSubmitted
                           ? "bg-emerald-600 text-white"
+                          : hasAns
+                          ? "bg-emerald-100 text-[#0F5132] border border-emerald-300"
                           : "bg-slate-200/80 text-slate-700 hover:bg-slate-300"
                       }`}
                     >
-                      {hasAns && !isCur && !isFlagged ? "✓ " : ""}
-                      {q.questionNo}
+                      {isQSubmitted && !isCur && !isFlagged ? "✓ " : ""}
+                      {idx + 1}
                       {isFlagged ? " 🚩" : ""}
                     </button>
                   );
@@ -1755,37 +1795,12 @@ export default function WebPracticeAndLive({
                           <Flag className="w-3.5 h-3.5" /> {flagged ? "ফ্ল্যাগ সরান" : "পরে দেখব"}
                         </button>
 
-                        {!isSubmitted && quizMode === "instant_per_question" && (
-                          <Btn
-                            variant="ghost"
-                            busy={checkingInstantQId === activeQ.id}
-                            onClick={() => checkSingleQuestionNow(activeQ, false)}
-                          >
-                            ✓ উত্তর যাচাই করুন
-                          </Btn>
-                        )}
-
                         {!isLast ? (
                           <Btn
-                            onClick={() => {
-                              if (
-                                !isSubmitted &&
-                                quizMode === "instant_per_question" &&
-                                !instantFeedbackByQ[activeQ.id] &&
-                                (answers[activeQ.id] ?? "").trim()
-                              ) {
-                                void checkSingleQuestionNow(activeQ, true);
-                              } else {
-                                setCurrentIdx((i) => Math.min(questions.length - 1, i + 1));
-                              }
-                            }}
+                            variant="ghost"
+                            onClick={() => setCurrentIdx((i) => Math.min(questions.length - 1, i + 1))}
                           >
-                            {!isSubmitted &&
-                            quizMode === "instant_per_question" &&
-                            !instantFeedbackByQ[activeQ.id] &&
-                            (answers[activeQ.id] ?? "").trim()
-                              ? "✓ উত্তর যাচাই ও পরবর্তী →"
-                              : "পরবর্তী →"}
+                            পরবর্তী →
                           </Btn>
                         ) : !isSubmitted ? (
                           <Btn busy={submittingQuiz} onClick={() => submitExercises(false)}>

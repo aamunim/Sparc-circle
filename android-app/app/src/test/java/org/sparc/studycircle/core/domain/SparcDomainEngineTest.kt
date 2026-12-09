@@ -388,8 +388,24 @@ class SparcDomainEngineTest {
         assertEquals(45, repo.state.value.currentUser.dailyReadingGoalMinutes)
         assertTrue("NVivo" in repo.state.value.currentUser.skills)
 
-        // Pack 3: In-App Chapter Curriculum & Custom Quiz Question Builder
+        // Pack 3: In-App Chapter Curriculum & Custom Quiz Question Builder (Mentor/Admin only)
         val book = repo.state.value.books.first()
+        repo.saveChapterCurriculum(
+            bookId = book.id,
+            chapterNo = 3,
+            title = "অধ্যায় ৩: ডেটা সংগ্রহ ও ফিল্ড ডায়েরি",
+            chapterType = ChapterType.LONG,
+            totalPages = 34,
+            flashNotes = listOf("ফিল্ড নোট প্রতিদিন লিখতে হবে"),
+            learningOutcomes = listOf("ফিল্ড ডায়েরি বিশ্লেষণ"),
+            writingPrompt = "৪০০–৬০০ শব্দে আপনার ফিল্ড ডায়েরি প্ল্যান লিখুন।",
+            minWords = 400,
+            maxWords = 600
+        )
+        // Researcher (MEMBER) is blocked from authoring curriculum
+        assertNull(repo.state.value.books.first { it.id == book.id }.chapters.find { it.chapterNo == 3 })
+
+        repo.switchMyRolePreview(UserRole.SUPERVISOR)
         repo.saveChapterCurriculum(
             bookId = book.id,
             chapterNo = 3,
@@ -422,6 +438,7 @@ class SparcDomainEngineTest {
         )
         val ch3After = repo.state.value.books.first { it.id == book.id }.chapters.first { it.chapterNo == 3 }
         assertEquals(qCountBefore + 1, ch3After.questions.size)
+        repo.switchMyRolePreview(UserRole.MEMBER)
 
         // Pack 4: Private Circle Invite Code Enforcement & Rules Customization
         repo.createNewStudyCircle(
@@ -490,6 +507,17 @@ class SparcDomainEngineTest {
         )
         assertEquals("en", repo.state.value.appLanguage)
         val book = repo.state.value.books.first()
+        // Researcher (MEMBER) must be blocked from importing exercise templates
+        val blockedRes = repo.importExerciseTemplate(
+            bookId = book.id,
+            overrideChapterNo = 4,
+            rawTemplate = sampleBn,
+            replaceExistingQuestions = true
+        )
+        assertTrue(blockedRes.isFailure)
+
+        // Mentor / Admin can import exercise templates
+        repo.switchMyRolePreview(UserRole.SUPERVISOR)
         val importRes = repo.importExerciseTemplate(
             bookId = book.id,
             overrideChapterNo = 4,
@@ -735,12 +763,23 @@ class SparcDomainEngineTest {
         assertEquals(1_000L, srtCues.first().s)
         assertEquals(8_500L, srtCues.last().e)
 
-        // Verify SparcRepository.saveChapterDirectText
+        // Verify SparcRepository.saveChapterDirectText enforces Mentor/Admin guard
         val repo = org.sparc.studycircle.core.data.SparcRepository(
             supabaseClient = org.sparc.studycircle.core.data.SupabaseRestClient("", ""),
             useSeedFixtures = true
         )
         val bookId = repo.state.value.books.first().id
+        val originalText = repo.state.value.books.first { it.id == bookId }.chapters.first { it.chapterNo == 1 }.fullTextContent
+        repo.saveChapterDirectText(
+            bookId = bookId,
+            chapterNo = 1,
+            chapterTitle = "অধ্যায় ১: সরাসরি পাঠ",
+            contentMode = "text",
+            fullTextContent = sampleText
+        )
+        assertEquals(originalText, repo.state.value.books.first { it.id == bookId }.chapters.first { it.chapterNo == 1 }.fullTextContent)
+
+        repo.switchMyRolePreview(UserRole.SUPERVISOR)
         repo.saveChapterDirectText(
             bookId = bookId,
             chapterNo = 1,
@@ -999,7 +1038,56 @@ class SparcDomainEngineTest {
         assertEquals(80, gate80.percent)
         assertEquals(2, gate80.maxUnlockedChapterNo)
     }
+
+    @Test
+    fun `v5_1 per-question answer submit saves answer without revealing key and blocks researcher content authoring`() = kotlinx.coroutines.runBlocking {
+        assertEquals(QuizReleaseMode.INSTANT_ON_SUBMIT, QuizReleaseMode.fromSql(null))
+
+        val repo = org.sparc.studycircle.core.data.SparcRepository(
+            supabaseClient = org.sparc.studycircle.core.data.SupabaseRestClient("", ""),
+            useSeedFixtures = true
+        )
+        assertEquals(UserRole.MEMBER, repo.state.value.currentUser.role)
+        val book = repo.state.value.books.first()
+        val ch1 = book.chapters.first()
+        assertEquals(QuizReleaseMode.INSTANT_ON_SUBMIT, ch1.quizMode)
+
+        // Researcher cannot add custom questions
+        val beforeQCount = ch1.questions.size
+        repo.addCustomChapterQuestion(
+            bookId = book.id,
+            chapterNo = ch1.chapterNo,
+            isAutoScored = true,
+            sectionCode = "C",
+            promptBn = "Unauthorized question?",
+            options = listOf("A", "B"),
+            correctAnswer = "A",
+            explanationBn = "",
+            modelPoints = emptyList()
+        )
+        assertEquals(
+            beforeQCount,
+            repo.state.value.books.first { it.id == book.id }.chapters.first { it.chapterNo == ch1.chapterNo }.questions.size
+        )
+
+        // Per-question answer submission stores individual answer without revealing correct answer or marking final chapter submitted
+        val q1 = ch1.questions.first()
+        val preSubmitCheck = repo.checkQuestionInstant(ch1, q1, "test answer")
+        assertTrue(preSubmitCheck.locked)
+        assertEquals("", preSubmitCheck.correctAnswer)
+
+        repo.submitSingleQuestionAnswer(ch1, q1, "My saved answer")
+        val savedProg = repo.state.value.myChapterProgress[ch1.chapterNo]
+        assertNotNull(savedProg)
+        assertEquals("My saved answer", savedProg!!.submittedAnswers[q1.id])
+        assertTrue(savedProg.stage.step < ProgressStage.EXERCISES_SUBMITTED.step)
+
+        // Still locked until final chapter submission
+        val midCheck = repo.checkQuestionInstant(ch1, q1, "My saved answer")
+        assertTrue(midCheck.locked)
+    }
 }
+
 
 
 
