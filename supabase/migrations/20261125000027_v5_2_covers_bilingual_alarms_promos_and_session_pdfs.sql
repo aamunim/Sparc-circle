@@ -114,11 +114,18 @@ DO $$
 BEGIN
     IF EXISTS (
         SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'app_customization' AND column_name = 'announcement_banner_bn'
+    ) THEN
+        UPDATE public.app_customization
+        SET announcement_banner_bn = REPLACE(REPLACE(announcement_banner_bn, 'কোহর্টে', 'ব্যাচে'), 'কোহর্ট', 'ব্যাচ'),
+            announcement_banner_en = REPLACE(REPLACE(announcement_banner_en, 'Cohort', 'Batch'), 'cohort', 'batch');
+    END IF;
+    IF EXISTS (
+        SELECT 1 FROM information_schema.columns
         WHERE table_schema = 'public' AND table_name = 'app_customization' AND column_name = 'announcement_bn'
     ) THEN
         UPDATE public.app_customization
-        SET announcement_bn = REPLACE(announcement_bn, 'কোহর্টে', 'ব্যাচে')
-        WHERE announcement_bn LIKE '%কোহর্টে%';
+        SET announcement_bn = REPLACE(REPLACE(announcement_bn, 'কোহর্টে', 'ব্যাচে'), 'কোহর্ট', 'ব্যাচ');
     END IF;
 END $$;
 
@@ -169,6 +176,107 @@ BEGIN
         END IF;
     END LOOP;
 END $$;
+
+-- Allow any batch member to poke any peer (including repeat & custom messages, up to 10/day)
+DO $$
+DECLARE
+    r RECORD;
+BEGIN
+    FOR r IN
+        SELECT c.conname
+        FROM pg_constraint c
+        JOIN pg_class t ON t.oid = c.conrelid
+        JOIN pg_namespace n ON n.oid = t.relnamespace
+        WHERE n.nspname = 'public' AND t.relname = 'pokes' AND c.contype = 'u'
+    LOOP
+        EXECUTE format('ALTER TABLE public.pokes DROP CONSTRAINT IF EXISTS %I', r.conname);
+    END LOOP;
+END $$;
+
+CREATE OR REPLACE FUNCTION public.send_poke(
+    p_circle_id UUID,
+    p_chapter_no INTEGER,
+    p_receiver_id UUID,
+    p_preset_message TEXT
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    v_sender_id UUID := auth.uid();
+    v_dhaka_now TIMESTAMP := NOW() AT TIME ZONE 'Asia/Dhaka';
+    v_today DATE := v_dhaka_now::DATE;
+    v_hour INTEGER := EXTRACT(HOUR FROM v_dhaka_now);
+    v_clean_msg TEXT := TRIM(COALESCE(p_preset_message, ''));
+    v_sender_daily_count INTEGER;
+    v_receiver_instant_count INTEGER;
+    v_is_muted BOOLEAN := FALSE;
+    v_delivery_mode TEXT := 'instant';
+    v_poke_id UUID;
+BEGIN
+    IF v_sender_id IS NULL OR v_sender_id = p_receiver_id THEN
+        RAISE EXCEPTION 'Invalid poke sender or receiver';
+    END IF;
+    IF v_clean_msg = '' THEN
+        RAISE EXCEPTION 'একটি বার্তা লিখুন বা বেছে নিন।';
+    END IF;
+
+    SELECT COUNT(*) INTO v_sender_daily_count
+    FROM public.pokes
+    WHERE sender_id = v_sender_id AND poke_date = v_today;
+
+    IF v_sender_daily_count >= 10 THEN
+        RAISE EXCEPTION 'আপনি আজ সর্বোচ্চ ১০টি Poke পাঠিয়ে ফেলেছেন। আগামীকাল আবার চেষ্টা করুন।';
+    END IF;
+
+    SELECT EXISTS (
+        SELECT 1 FROM public.poke_mute_settings
+        WHERE user_id = p_receiver_id
+          AND circle_id = p_circle_id
+          AND (
+              (mute_scope IN ('24h', '7d') AND muted_until > NOW())
+              OR (mute_scope = 'chapter' AND chapter_no = p_chapter_no)
+          )
+    ) INTO v_is_muted;
+
+    SELECT COUNT(*) INTO v_receiver_instant_count
+    FROM public.pokes
+    WHERE receiver_id = p_receiver_id
+      AND poke_date = v_today
+      AND delivery_mode = 'instant';
+
+    IF v_is_muted THEN
+        v_delivery_mode := 'muted';
+    ELSIF v_hour >= 22 OR v_hour < 7 THEN
+        v_delivery_mode := 'quiet_hours_queued';
+    ELSIF v_receiver_instant_count >= 5 THEN
+        v_delivery_mode := 'daily_summary';
+    ELSE
+        v_delivery_mode := 'instant';
+    END IF;
+
+    INSERT INTO public.pokes (
+        circle_id, chapter_no, sender_id, receiver_id, preset_message, delivery_mode, poke_date
+    )
+    VALUES (
+        p_circle_id, GREATEST(COALESCE(p_chapter_no, 1), 1), v_sender_id, p_receiver_id, v_clean_msg, v_delivery_mode, v_today
+    )
+    RETURNING id INTO v_poke_id;
+
+    UPDATE public.profiles
+    SET gamification_points = gamification_points + 2
+    WHERE id = v_sender_id;
+
+    RETURN jsonb_build_object(
+        'poke_id', v_poke_id,
+        'delivery_mode', v_delivery_mode
+    );
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.send_poke(UUID, INTEGER, UUID, TEXT) TO authenticated;
 
 -- ----------------------------------------------------------------------------
 -- 3. Facilitator / Mentor Push Notification & Push Alarm (facilitator_alarms)
@@ -266,7 +374,7 @@ BEGIN
         RAISE EXCEPTION 'বার্তা খালি রাখা যাবে না।';
     END IF;
 
-    SELECT COALESCE(NULLIF(TRIM(full_name), ''), 'Facilitator')
+    SELECT COALESCE(NULLIF(TRIM(name), ''), 'Facilitator')
     INTO v_sender_name
     FROM public.profiles
     WHERE id = v_uid;
@@ -305,9 +413,13 @@ CREATE TABLE IF NOT EXISTS public.live_session_files (
     title TEXT NOT NULL,
     file_name TEXT NOT NULL DEFAULT '',
     file_url TEXT NOT NULL,
+    file_type TEXT NOT NULL DEFAULT 'pdf',
     file_size_bytes BIGINT NOT NULL DEFAULT 0,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE public.live_session_files
+    ADD COLUMN IF NOT EXISTS file_type TEXT NOT NULL DEFAULT 'pdf';
 
 CREATE INDEX IF NOT EXISTS idx_live_session_files_circle_ch
     ON public.live_session_files(circle_id, chapter_no, created_at DESC);
@@ -346,17 +458,18 @@ CREATE POLICY "live_session_files_delete_owner_or_manager"
     );
 
 INSERT INTO public.live_session_files (
-    circle_id, chapter_no, session_id, uploader_id, uploader_name, title, file_name, file_url
+    circle_id, chapter_no, session_id, uploader_id, uploader_name, title, file_name, file_url, file_type
 )
 SELECT
     os.circle_id,
     GREATEST(COALESCE(os.chapter_no, 1), 1),
     os.id,
     os.presenter_user_id,
-    COALESCE((SELECT pr.full_name FROM public.profiles pr WHERE pr.id = os.presenter_user_id), 'Presenter'),
+    COALESCE((SELECT pr.name FROM public.profiles pr WHERE pr.id = os.presenter_user_id), 'Presenter'),
     COALESCE(NULLIF(TRIM(os.title), ''), 'Session Presentation Slide'),
     'Session_Slide.pdf',
-    TRIM(os.slide_upload_url)
+    TRIM(os.slide_upload_url),
+    'pdf'
 FROM public.online_sessions os
 WHERE os.circle_id IS NOT NULL
   AND TRIM(COALESCE(os.slide_upload_url, '')) <> ''
@@ -366,13 +479,17 @@ WHERE os.circle_id IS NOT NULL
         AND lsf.file_url = TRIM(os.slide_upload_url)
   );
 
+DROP FUNCTION IF EXISTS public.add_live_session_pdf_rpc(UUID, INTEGER, TEXT, TEXT, TEXT, BIGINT);
+DROP FUNCTION IF EXISTS public.add_live_session_pdf_rpc(UUID, INTEGER, TEXT, TEXT, TEXT, BIGINT, TEXT);
+
 CREATE OR REPLACE FUNCTION public.add_live_session_pdf_rpc(
     p_circle_id UUID,
     p_chapter_no INTEGER DEFAULT 1,
     p_title TEXT DEFAULT '',
     p_file_name TEXT DEFAULT 'Session_Slide.pdf',
     p_file_url TEXT DEFAULT '',
-    p_file_size_bytes BIGINT DEFAULT 0
+    p_file_size_bytes BIGINT DEFAULT 0,
+    p_file_type TEXT DEFAULT 'pdf'
 )
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -385,6 +502,7 @@ DECLARE
     v_clean_url TEXT := TRIM(COALESCE(p_file_url, ''));
     v_clean_name TEXT := COALESCE(NULLIF(TRIM(COALESCE(p_file_name, '')), ''), 'Session_Slide.pdf');
     v_clean_title TEXT := COALESCE(NULLIF(TRIM(COALESCE(p_title, '')), ''), v_clean_name);
+    v_clean_type TEXT := COALESCE(NULLIF(TRIM(COALESCE(p_file_type, '')), ''), 'pdf');
     v_uploader_name TEXT := 'Member';
     v_session_id UUID := NULL;
     v_file_id UUID;
@@ -409,7 +527,7 @@ BEGIN
         RAISE EXCEPTION 'শুধুমাত্র এই ব্যাচের সদস্য বা ফ্যাসিলিটেটর লাইভ সেশনে পিডিএফ আপলোড করতে পারবেন।';
     END IF;
 
-    SELECT COALESCE(NULLIF(TRIM(full_name), ''), 'Member')
+    SELECT COALESCE(NULLIF(TRIM(name), ''), 'Member')
     INTO v_uploader_name
     FROM public.profiles
     WHERE id = v_uid;
@@ -428,29 +546,32 @@ BEGIN
         WHERE id = v_session_id;
     ELSE
         INSERT INTO public.online_sessions (
-            circle_id, chapter_no, session_part, title, scheduled_at,
-            video_provider, meeting_url, presenter_user_id, slide_upload_url, slide_uploaded_at
+            circle_id, chapter_no, part_no, is_research_clinic, title, scheduled_at,
+            duration_minutes, video_provider, jitsi_room_name, presenter_user_id,
+            slide_upload_url, slide_uploaded_at, status
         )
         VALUES (
-            p_circle_id, v_ch, 1,
+            p_circle_id, v_ch, 1, FALSE,
             'অধ্যায় ' || v_ch || ' লাইভ সেশন',
             NOW() + INTERVAL '1 day',
-            'jitsi',
-            'https://meet.jit.si/SPARC_' || SUBSTRING(REPLACE(p_circle_id::TEXT, '-', ''), 1, 8),
+            45,
+            'jitsi_in_app',
+            'SPARC_' || SUBSTRING(REPLACE(p_circle_id::TEXT, '-', ''), 1, 8),
             v_uid,
             v_clean_url,
-            NOW()
+            NOW(),
+            'scheduled'
         )
         RETURNING id INTO v_session_id;
     END IF;
 
     INSERT INTO public.live_session_files (
         circle_id, chapter_no, session_id, uploader_id, uploader_name,
-        title, file_name, file_url, file_size_bytes
+        title, file_name, file_url, file_type, file_size_bytes
     )
     VALUES (
         p_circle_id, v_ch, v_session_id, v_uid, v_uploader_name,
-        v_clean_title, v_clean_name, v_clean_url, GREATEST(COALESCE(p_file_size_bytes, 0), 0)
+        v_clean_title, v_clean_name, v_clean_url, v_clean_type, GREATEST(COALESCE(p_file_size_bytes, 0), 0)
     )
     RETURNING id INTO v_file_id;
 
@@ -458,12 +579,13 @@ BEGIN
         'id', v_file_id,
         'session_id', v_session_id,
         'file_url', v_clean_url,
-        'file_name', v_clean_name
+        'file_name', v_clean_name,
+        'file_type', v_clean_type
     );
 END;
 $$;
 
-GRANT EXECUTE ON FUNCTION public.add_live_session_pdf_rpc(UUID, INTEGER, TEXT, TEXT, TEXT, BIGINT) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.add_live_session_pdf_rpc(UUID, INTEGER, TEXT, TEXT, TEXT, BIGINT, TEXT) TO authenticated;
 
 CREATE OR REPLACE FUNCTION public.delete_live_session_pdf_rpc(p_file_id UUID)
 RETURNS JSONB
@@ -494,6 +616,150 @@ END;
 $$;
 
 GRANT EXECUTE ON FUNCTION public.delete_live_session_pdf_rpc(UUID) TO authenticated;
+
+-- Allow all joined batch members to upload / attach slides & PDFs inside live sessions (v5.2)
+CREATE OR REPLACE FUNCTION public.upsert_live_session_slide_rpc(
+    p_circle_id UUID,
+    p_chapter_no INTEGER DEFAULT 1,
+    p_slide_url TEXT DEFAULT NULL,
+    p_presenter_user_id UUID DEFAULT NULL,
+    p_title TEXT DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    v_uid UUID := auth.uid();
+    v_circle public.study_circles%ROWTYPE;
+    v_session public.online_sessions%ROWTYPE;
+    v_ch_no INTEGER := GREATEST(1, COALESCE(p_chapter_no, 1));
+    v_clean_slide TEXT := NULLIF(TRIM(COALESCE(p_slide_url, '')), '');
+    v_clean_title TEXT := NULLIF(TRIM(COALESCE(p_title, '')), '');
+    v_is_member BOOLEAN := FALSE;
+    v_is_manager BOOLEAN := FALSE;
+    v_target_presenter UUID;
+    v_uploader_name TEXT := 'Member';
+BEGIN
+    IF v_uid IS NULL THEN
+        RAISE EXCEPTION 'Authentication required';
+    END IF;
+
+    SELECT * INTO v_circle FROM public.study_circles WHERE id = p_circle_id;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'স্টাডি ব্যাচ পাওয়া যায়নি।';
+    END IF;
+
+    SELECT EXISTS (
+        SELECT 1 FROM public.study_circle_members scm
+        WHERE scm.circle_id = p_circle_id
+          AND scm.user_id = v_uid
+          AND scm.invite_status = 'joined'
+    ) INTO v_is_member;
+
+    v_is_manager := public.is_circle_manager(p_circle_id, v_uid) OR public.can_author_library_content();
+
+    IF NOT v_is_member AND NOT v_is_manager THEN
+        RAISE EXCEPTION 'এই ব্যাচের লাইভ সেশনে স্লাইড/পিডিএফ দেওয়ার অনুমতি নেই।';
+    END IF;
+
+    IF p_presenter_user_id IS NOT NULL AND NOT v_is_manager AND p_presenter_user_id <> v_uid THEN
+        RAISE EXCEPTION 'অন্য সদস্যকে উপস্থাপক বানাতে মেন্টর বা ব্যাচ লিডের অনুমতি প্রয়োজন।';
+    END IF;
+
+    SELECT * INTO v_session
+    FROM public.online_sessions
+    WHERE circle_id = p_circle_id
+      AND chapter_no = v_ch_no
+      AND status <> 'cancelled'
+    ORDER BY created_at DESC
+    LIMIT 1;
+
+    v_target_presenter := COALESCE(
+        p_presenter_user_id,
+        CASE WHEN FOUND THEN v_session.presenter_user_id ELSE NULL END,
+        v_uid
+    );
+
+    IF FOUND THEN
+        UPDATE public.online_sessions
+        SET slide_upload_url = COALESCE(v_clean_slide, slide_upload_url),
+            slide_uploaded_at = CASE WHEN v_clean_slide IS NOT NULL THEN NOW() ELSE slide_uploaded_at END,
+            presenter_user_id = v_target_presenter,
+            title = COALESCE(v_clean_title, title)
+        WHERE id = v_session.id
+        RETURNING * INTO v_session;
+    ELSE
+        INSERT INTO public.online_sessions (
+            circle_id,
+            chapter_no,
+            part_no,
+            is_research_clinic,
+            title,
+            scheduled_at,
+            duration_minutes,
+            presenter_user_id,
+            slide_upload_url,
+            slide_uploaded_at,
+            video_provider,
+            jitsi_room_name,
+            external_meeting_url,
+            status
+        ) VALUES (
+            p_circle_id,
+            v_ch_no,
+            1,
+            FALSE,
+            COALESCE(v_clean_title, v_circle.name || ' — অধ্যায় ' || v_ch_no || ' লাইভ সেশন'),
+            NOW(),
+            45,
+            v_target_presenter,
+            v_clean_slide,
+            CASE WHEN v_clean_slide IS NOT NULL THEN NOW() ELSE NULL END,
+            'jitsi_in_app',
+            'SPARC_' || SUBSTRING(REPLACE(p_circle_id::TEXT, '-', ''), 1, 8),
+            v_circle.default_meeting_url,
+            'live'
+        )
+        RETURNING * INTO v_session;
+    END IF;
+
+    IF v_clean_slide IS NOT NULL THEN
+        SELECT COALESCE(NULLIF(TRIM(name), ''), 'Member')
+        INTO v_uploader_name
+        FROM public.profiles
+        WHERE id = v_uid;
+
+        IF NOT EXISTS (
+            SELECT 1 FROM public.live_session_files lsf
+            WHERE lsf.circle_id = p_circle_id
+              AND lsf.chapter_no = v_ch_no
+              AND lsf.file_url = v_clean_slide
+        ) THEN
+            INSERT INTO public.live_session_files (
+                circle_id, chapter_no, session_id, uploader_id, uploader_name,
+                title, file_name, file_url, file_type
+            )
+            VALUES (
+                p_circle_id,
+                v_ch_no,
+                v_session.id,
+                v_uid,
+                v_uploader_name,
+                COALESCE(v_clean_title, 'Chapter ' || v_ch_no || ' Live File'),
+                COALESCE(NULLIF(regexp_replace(v_clean_slide, '^.*/', ''), ''), 'Session_Slide.pdf'),
+                v_clean_slide,
+                CASE WHEN LOWER(v_clean_slide) LIKE '%.pdf%' THEN 'pdf' ELSE 'link' END
+            );
+        END IF;
+    END IF;
+
+    RETURN to_jsonb(v_session);
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.upsert_live_session_slide_rpc(UUID, INTEGER, TEXT, UUID, TEXT) TO authenticated;
 
 -- ----------------------------------------------------------------------------
 -- 5. 1st Book Study Circle Free Access + 2nd+ Book Batch Unlock Engine
@@ -625,7 +891,7 @@ BEGIN
         );
     END IF;
 
-    SELECT COALESCE(wallet_balance_bdt, 0) INTO v_balance FROM public.profiles WHERE id = v_uid FOR UPDATE;
+    SELECT COALESCE(wallet_balance, 0) INTO v_balance FROM public.profiles WHERE id = v_uid FOR UPDATE;
 
     IF NOT COALESCE(p_pay_from_wallet, FALSE) THEN
         RETURN jsonb_build_object(
@@ -654,16 +920,18 @@ BEGIN
         );
     END IF;
 
-    UPDATE public.profiles
-    SET wallet_balance_bdt = wallet_balance_bdt - v_fee
-    WHERE id = v_uid;
-
+    -- trg_sync_wallet_balance automatically verifies wallet_balance >= v_fee and deducts it
     INSERT INTO public.wallet_transactions (
-        user_id, amount_bdt, tx_type, payment_method, status, description
+        user_id, tx_type, amount_bdt, status, gateway_ref, notes, verified_at
     )
     VALUES (
-        v_uid, -v_fee, 'debit', 'wallet', 'completed',
-        'Book Study Batch Unlock: ' || COALESCE(v_book.title, 'Study Batch')
+        v_uid,
+        'physical_book_order',
+        -v_fee,
+        'verified',
+        'BATCH-' || UPPER(SUBSTRING(REPLACE(gen_random_uuid()::TEXT, '-', '') FROM 1 FOR 6)),
+        'Book Study Batch Unlock: ' || COALESCE(v_book.title, 'Study Batch'),
+        NOW()
     );
 
     INSERT INTO public.user_book_batch_unlocks (user_id, book_id, unlock_source, amount_paid_bdt)
