@@ -24,7 +24,9 @@ import {
 } from "lucide-react";
 import { friendlyError, server, shortDate } from "@/lib/server";
 import {
+  addLiveSessionPdf,
   computeCircleChapterGate,
+  deleteLiveSessionPdf,
   saveSingleQuestionAnswer,
   type AppLang,
   type ProgressStage,
@@ -35,6 +37,7 @@ import {
   type WebCustomization,
   type WebDiscussionPost,
   type WebGamifiedRun,
+  type WebLiveSessionFile,
   type WebProfile,
   type WebProgress,
   type WebQuestion,
@@ -77,6 +80,7 @@ interface Props {
   myProgress: WebProgress[];
   publicMemberChapterStages?: Record<string, Record<number, Record<string, ProgressStage>>>;
   sessions: WebSession[];
+  liveSessionFiles?: WebLiveSessionFile[];
   circleDiscussions?: WebDiscussionPost[];
   notify: (msg: string, tone?: "ok" | "err") => void;
   onRefresh: () => void;
@@ -192,29 +196,81 @@ function cleanPrimaryPromptBn(q: WebQuestion): string {
     if (text.endsWith(suffix)) {
       text = text.slice(0, -suffix.length).trim();
     }
+    // Also strip inline trailing "(English...)" when promptEn already holds the English prompt
+    text = text.replace(/\s*\([A-Za-z0-9][^()]*\)\s*$/, "").trim();
   }
   return text || q.promptEn || "";
 }
 
-function extractMatchingItems(q: WebQuestion): { num: string; label: string }[] {
-  const combined = `${q.promptEn ?? ""}\n${q.promptBn ?? ""}`;
-  const regex = /\((\d+)\)\s*([^(]+?)(?=\s*\(\d+\)|$)/g;
-  const found: { num: string; label: string }[] = [];
-  const seen = new Set<string>();
-  let m: RegExpExecArray | null;
-  while ((m = regex.exec(combined)) !== null) {
-    const num = m[1];
-    const lbl = m[2].replace(/[\s.;,]+$/, "").trim();
-    if (num && lbl && !seen.has(num)) {
-      seen.add(num);
-      found.push({ num, label: lbl });
+function resolveBilingualPrompts(q: WebQuestion): { primaryText: string; secondaryBn: string } {
+  const cleanBn = cleanPrimaryPromptBn(q);
+  const cleanEn = (q.promptEn ?? "").trim();
+  if (cleanEn && cleanEn !== cleanBn) {
+    return { primaryText: cleanEn, secondaryBn: cleanBn };
+  }
+  // If promptBn had "বাংলা (English)" and promptEn was empty, extract English first
+  const parenMatch = cleanBn.match(/^(.*[\u0980-\u09FF].*?)\s*\(([A-Za-z0-9][^()]{8,})\)\s*$/);
+  if (parenMatch) {
+    return { primaryText: parenMatch[2].trim(), secondaryBn: parenMatch[1].trim() };
+  }
+  return { primaryText: cleanEn || cleanBn, secondaryBn: "" };
+}
+
+function splitOptionEnBn(raw: string): { mainEn: string; subBn: string } {
+  const trimmed = raw.trim();
+  // Format A: "English — বাংলা"
+  const dashIdx = trimmed.indexOf(" — ");
+  if (dashIdx > 0) {
+    const left = trimmed.slice(0, dashIdx).trim();
+    const right = trimmed.slice(dashIdx + 3).trim();
+    if (/[\u0980-\u09FF]/.test(right)) {
+      return { mainEn: left, subBn: right };
     }
   }
-  if (found.length >= 2) return found;
+  // Format B: "বাংলা (English)"
+  const pm = trimmed.match(/^(.*[\u0980-\u09FF].*?)\s*\(([A-Za-z0-9][^()]{3,})\)\s*$/);
+  if (pm) {
+    return { mainEn: pm[2].trim(), subBn: pm[1].trim() };
+  }
+  return { mainEn: trimmed, subBn: "" };
+}
+
+function parseNumberedClauses(src: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!src) return out;
+  const regex = /\((\d+)\)\s*(.+?)(?=\s*(?:\|\s*)?\(\d+\)|$)/g;
+  let m: RegExpExecArray | null;
+  while ((m = regex.exec(src)) !== null) {
+    const num = m[1];
+    const lbl = m[2].replace(/[\s|.;,]+$/, "").trim();
+    if (num && lbl && !out[num]) {
+      out[num] = lbl;
+    }
+  }
+  return out;
+}
+
+function extractMatchingItems(q: WebQuestion): { num: string; labelEn: string; labelBn: string }[] {
+  const enMap = parseNumberedClauses((q.promptEn ?? "").trim());
+  const bnMap = parseNumberedClauses((q.promptBn ?? "").trim());
+  const nums = Array.from(new Set([...Object.keys(enMap), ...Object.keys(bnMap)])).sort(
+    (a, b) => Number(a) - Number(b)
+  );
+  if (nums.length >= 2) {
+    return nums.map((num) => {
+      const en = enMap[num] ?? "";
+      const bnRaw = (bnMap[num] ?? "").replace(/\s*\([A-Za-z0-9][^()]*\)\s*$/, "").trim();
+      if (en) {
+        return { num, labelEn: en, labelBn: bnRaw !== en ? bnRaw : "" };
+      }
+      return { num, labelEn: bnRaw || `Item ${num}`, labelBn: "" };
+    });
+  }
   const count = Math.max(q.options.length, q.maxMarks, 4);
   return Array.from({ length: count }, (_, idx) => ({
     num: String(idx + 1),
-    label: `বাম কলামের বিষয় (${idx + 1})`,
+    labelEn: `Premise ${idx + 1}`,
+    labelBn: `বাম কলামের বিষয় (${idx + 1})`,
   }));
 }
 
@@ -320,6 +376,7 @@ export default function WebPracticeAndLive({
   myProgress,
   publicMemberChapterStages = {},
   sessions,
+  liveSessionFiles = [],
   circleDiscussions = [],
   notify,
   onRefresh,
@@ -359,6 +416,8 @@ export default function WebPracticeAndLive({
   const [selectedPresenterId, setSelectedPresenterId] = useState("");
   const [savingSlide, setSavingSlide] = useState(false);
   const [uploadingSlidePdf, setUploadingSlidePdf] = useState(false);
+  const [activeSessionPdfUrl, setActiveSessionPdfUrl] = useState<string>("");
+  const [liveSplitPdfOpen, setLiveSplitPdfOpen] = useState<boolean>(false);
   const [unlockingGate, setUnlockingGate] = useState(false);
   const [showSlideEmbed, setShowSlideEmbed] = useState(true);
 
@@ -890,7 +949,18 @@ export default function WebPracticeAndLive({
       });
       if (up.error) throw up.error;
       const pubUrl = sb.storage.from("sparc-books").getPublicUrl(storagePath).data.publicUrl;
-      await upsertLiveSlide(pubUrl);
+      await addLiveSessionPdf({
+        circleId: activeCircle.id,
+        chapterNo: chNo,
+        title: file.name.replace(/\.pdf$/i, "") || `Ch ${chNo} Presentation PDF`,
+        fileName: file.name,
+        fileUrl: pubUrl,
+        fileSizeBytes: file.size,
+      });
+      setActiveSessionPdfUrl(pubUrl);
+      setLiveSplitPdfOpen(true);
+      notify("✓ লাইভ সেশনের পিডিএফ ফাইল সফলভাবে আপলোড হয়েছে!", "ok");
+      onRefresh();
     } catch (er) {
       notify(friendlyError(er), "err");
     } finally {
@@ -948,8 +1018,7 @@ export default function WebPracticeAndLive({
     const chapterLocked = isSubmitted && !(reattemptMode && q.isAutoScored);
     const isIndividuallySubmitted = Boolean(submittedQuestionIds[q.id]) && !chapterLocked;
     const locked = chapterLocked || isIndividuallySubmitted;
-    const primaryBn = cleanPrimaryPromptBn(q);
-    const showEn = Boolean(q.promptEn && q.promptEn.trim() && q.promptEn.trim() !== primaryBn);
+    const { primaryText, secondaryBn } = resolveBilingualPrompts(q);
     const awarded =
       isSubmitted && isAnswerReleased && !reattemptMode
         ? currentProgress?.awardedMarksByQId?.[q.id]
@@ -957,12 +1026,14 @@ export default function WebPracticeAndLive({
 
     const diff = (q.difficulty ?? "Moderate").toLowerCase();
     const diffLabel = diff.includes("easy")
-      ? "🟢 সহজ"
+      ? isBn ? "🟢 সহজ" : "🟢 Easy"
       : diff.includes("challeng") || diff.includes("hard")
-      ? "🔴 কঠিন"
-      : "🟡 মাঝারি";
+      ? isBn ? "🔴 কঠিন" : "🔴 Challenging"
+      : isBn ? "🟡 মাঝারি" : "🟡 Moderate";
     const domainLabel =
-      (q.domain ?? "").toLowerCase().includes("prac") ? "🛠️ প্রায়োগিক" : "📘 তাত্ত্বিক";
+      (q.domain ?? "").toLowerCase().includes("prac")
+        ? isBn ? "🛠️ প্রায়োগিক" : "🛠️ Practical"
+        : isBn ? "📘 তাত্ত্বিক" : "📘 Theoretical";
 
     const displayOptions =
       cat === "mcq" && activeChapter?.shuffleOptions
@@ -978,7 +1049,7 @@ export default function WebPracticeAndLive({
                 {isBn ? `প্রশ্ন ${displayNo}` : `Q${displayNo}`}
               </span>
               <Pill tone={q.isAutoScored ? "emerald" : "blue"}>
-                {meta.emoji} অংশ {q.sectionCode}: {meta.bn}
+                {meta.emoji} {isBn ? `অংশ ${q.sectionCode}: ${meta.bn}` : `Sec ${q.sectionCode}: ${meta.en}`}
               </Pill>
               <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-50 border border-slate-200 text-slate-700">
                 {diffLabel}
@@ -1005,25 +1076,25 @@ export default function WebPracticeAndLive({
                   }`}
                 >
                   {awarded >= q.maxMarks
-                    ? `✓ সঠিক (+${awarded}/${q.maxMarks})`
+                    ? `✓ Correct (+${awarded}/${q.maxMarks})`
                     : awarded > 0
-                    ? `⚡ আংশিক (+${awarded}/${q.maxMarks})`
-                    : `✗ ভুল (0/${q.maxMarks})`}
+                    ? `⚡ Partial (+${awarded}/${q.maxMarks})`
+                    : `✗ Wrong (0/${q.maxMarks})`}
                 </span>
               )}
               <span className="px-3 py-0.5 rounded-full text-xs font-extrabold bg-slate-100 text-slate-800 border border-slate-200">
-                মান: {q.maxMarks}
+                {isBn ? `মান: ${q.maxMarks}` : `Marks: ${q.maxMarks}`}
               </span>
             </div>
           </div>
         )}
 
-        {/* Question Prompt & Dedicated Interactive Input */}
+        {/* Question Prompt: ALWAYS English First (Dark Bold) + Bengali Translation Below (Lighter Muted) */}
         {cat === "fill_blank" ? (
-          <div className="space-y-2.5 p-4 rounded-2xl bg-[#F8F7F4] border border-emerald-200/80">
+          <div className="space-y-2 p-4 rounded-2xl bg-[#F8F7F4] border border-emerald-200/80">
             <div className="text-base font-bold text-slate-900 leading-loose">
-              {/_{2,}/.test(primaryBn) ? (
-                primaryBn.split(/(_{2,})/g).map((seg, sIdx) =>
+              {/_{2,}/.test(primaryText) ? (
+                primaryText.split(/(_{2,})/g).map((seg, sIdx) =>
                   /^_{2,}$/.test(seg) ? (
                     <input
                       key={sIdx}
@@ -1031,7 +1102,7 @@ export default function WebPracticeAndLive({
                       disabled={locked}
                       value={val}
                       onChange={(e) => setAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))}
-                      placeholder={meta.placeholder}
+                      placeholder="Type answer…"
                       className="inline-block w-44 px-3 py-1 mx-1.5 rounded-xl border-2 border-[#0F5132] bg-emerald-50/90 text-[#0F5132] font-extrabold text-sm text-center shadow-xs focus:outline-none focus:bg-white"
                     />
                   ) : (
@@ -1040,28 +1111,30 @@ export default function WebPracticeAndLive({
                 )
               ) : (
                 <>
-                  <p className="mb-2">{primaryBn}</p>
+                  <p className="mb-2">{primaryText}</p>
                   <input
                     type="text"
                     disabled={locked}
                     value={val}
                     onChange={(e) => setAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))}
-                    placeholder={meta.placeholder}
+                    placeholder="Type missing word/number…"
                     className={`${inputCls} bg-white font-bold`}
                   />
                 </>
               )}
             </div>
-            {showEn && (
-              <p className="text-xs text-slate-600 leading-relaxed">
-                {q.promptEn!.replace(/_{2,}/g, val.trim() ? `[ ${val.trim()} ]` : "[ ______ ]")}
+            {secondaryBn && (
+              <p className="text-xs font-normal text-slate-400 leading-relaxed">
+                {secondaryBn.replace(/_{2,}/g, val.trim() ? `[ ${val.trim()} ]` : "[ ______ ]")}
               </p>
             )}
           </div>
         ) : (
           <div className="space-y-1">
-            <p className="text-base font-bold text-slate-900 leading-relaxed">{primaryBn}</p>
-            {showEn && <p className="text-xs text-slate-600 leading-relaxed">{q.promptEn}</p>}
+            <p className="text-base font-bold text-slate-900 leading-relaxed">{primaryText}</p>
+            {secondaryBn && (
+              <p className="text-xs font-normal text-slate-400 leading-relaxed">{secondaryBn}</p>
+            )}
           </div>
         )}
 
@@ -1071,7 +1144,7 @@ export default function WebPracticeAndLive({
             disabled={locked}
             value={val}
             onChange={(e) => setAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))}
-            placeholder={meta.placeholder}
+            placeholder={isBn ? meta.placeholder : "Enter one-word / short term answer…"}
             className={`${inputCls} bg-[#F8F7F4] py-3 text-sm font-bold border-slate-300`}
           />
         )}
@@ -1079,8 +1152,8 @@ export default function WebPracticeAndLive({
         {cat === "true_false" && (
           <div className="grid grid-cols-2 gap-3">
             {[
-              { value: "True", label: "✓ সত্য (True)" },
-              { value: "False", label: "✗ মিথ্যা (False)" },
+              { value: "True", en: "✓ True", bn: "সত্য" },
+              { value: "False", en: "✗ False", bn: "মিথ্যা" },
             ].map((tf) => {
               const norm = val.trim().toLowerCase();
               const chosen =
@@ -1093,15 +1166,16 @@ export default function WebPracticeAndLive({
                   type="button"
                   disabled={locked}
                   onClick={() => setAnswers((prev) => ({ ...prev, [q.id]: tf.value }))}
-                  className={`py-3.5 px-4 rounded-2xl border-2 text-sm font-extrabold transition ${
+                  className={`py-3 px-4 rounded-2xl border-2 text-left transition flex items-center justify-between ${
                     locked ? "opacity-80 cursor-not-allowed" : "cursor-pointer"
                   } ${
                     chosen
                       ? "bg-[#0F5132] border-[#0F5132] text-white shadow-sm"
-                      : "bg-[#F8F7F4] border-slate-200 hover:border-emerald-300 text-slate-800"
+                      : "bg-[#F8F7F4] border-slate-200 hover:border-emerald-300 text-slate-900"
                   }`}
                 >
-                  {tf.label}
+                  <span className="text-sm font-extrabold">{tf.en}</span>
+                  <span className={`text-xs ${chosen ? "text-emerald-100" : "text-slate-400"}`}>{tf.bn}</span>
                 </button>
               );
             })}
@@ -1112,116 +1186,198 @@ export default function WebPracticeAndLive({
           (() => {
             const leftItems = extractMatchingItems(q);
             const rightChoices = (q.options.length > 0 ? q.options : ["(a)", "(b)", "(c)", "(d)"]).map(
-              (o, i) => extractOptionKey(o, i)
+              (o, i) => {
+                const parsed = extractOptionKey(o, i);
+                const split = splitOptionEnBn(parsed.cleanText);
+                return { ...parsed, mainEn: split.mainEn, subBn: split.subBn };
+              }
             );
             const pairMap = parseMatchingAnswerMap(val);
+            const rowCount = Math.max(leftItems.length, rightChoices.length);
+            const pairColors = [
+              "bg-[#0F5132] text-white border-[#0F5132]",
+              "bg-blue-700 text-white border-blue-700",
+              "bg-amber-600 text-white border-amber-600",
+              "bg-purple-700 text-white border-purple-700",
+            ];
 
             return (
               <div className="space-y-3 p-4 rounded-2xl bg-[#F8F7F4] border border-slate-200">
-                <p className="text-xs font-bold text-slate-600">
-                  নির্দেশনা: বাম পাশের যেকোনো নম্বরে ক্লিক করে ডান পাশের সঠিক কার্ডে ক্লিক করুন (অথবা সরাসরি অক্ষর বাটনে চাপুন):
-                </p>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs font-semibold text-slate-600">
+                    {isBn
+                      ? "🔗 ৩-কলাম ক্রস-ম্যাচিং: বাম কলামের আইটেম সিলেক্ট করে ডান কলামের সঠিক উত্তরে ক্লিক করুন"
+                      : "🔗 3-Column Cross-Matching: Select an item in Column A, then click its match in Column B"}
+                  </p>
+                  {Object.keys(pairMap).length > 0 && !locked && (
+                    <button
+                      type="button"
+                      onClick={() => setAnswers((prev) => ({ ...prev, [q.id]: "" }))}
+                      className="text-[11px] font-bold text-red-600 hover:underline cursor-pointer"
+                    >
+                      {isBn ? "সব রিসেট ✕" : "Clear All ✕"}
+                    </button>
+                  )}
+                </div>
 
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-center">
-                  {/* Left Items */}
-                  <div className="lg:col-span-5 space-y-2">
-                    {leftItems.map((it) => {
-                      const isFocused = activeMatchingLeft === it.num;
-                      const paired = pairMap[it.num];
-                      return (
-                        <button
-                          key={it.num}
-                          type="button"
-                          disabled={locked}
-                          onClick={() => setActiveMatchingLeft(it.num)}
-                          className={`w-full flex items-center justify-between gap-2 p-3 rounded-xl border text-left text-xs transition cursor-pointer ${
-                            isFocused
-                              ? "border-2 border-[#0F5132] bg-emerald-50 font-bold text-slate-900"
-                              : "border-slate-200 bg-white text-slate-800"
-                          }`}
-                        >
-                          <span className="flex items-center gap-2">
-                            <span className="w-6 h-6 rounded-lg bg-slate-200 text-slate-900 font-extrabold flex items-center justify-center shrink-0">
-                              {it.num}
-                            </span>
-                            <span>{it.label}</span>
-                          </span>
-                          {paired && (
-                            <span className="px-2 py-0.5 rounded-full bg-[#0F5132] text-white font-extrabold uppercase shrink-0">
-                              {it.num} → {paired.toUpperCase()}
-                            </span>
+                {/* 3-Column Table Header */}
+                <div className="grid grid-cols-12 gap-2 px-1 text-[11px] font-extrabold uppercase tracking-wider text-slate-500">
+                  <div className="col-span-5">Column A (Premise)</div>
+                  <div className="col-span-2 text-center">Match</div>
+                  <div className="col-span-5">Column B (Options)</div>
+                </div>
+
+                {/* 3-Column Aligned Rows */}
+                <div className="space-y-2">
+                  {Array.from({ length: rowCount }).map((_, rIdx) => {
+                    const left = leftItems[rIdx];
+                    const right = rightChoices[rIdx];
+                    const isFocused = left ? activeMatchingLeft === left.num : false;
+                    const pairedKey = left ? pairMap[left.num] : undefined;
+                    const badgeTone = pairColors[rIdx % pairColors.length];
+                    const usedByNums = right
+                      ? Object.entries(pairMap)
+                          .filter(([, v]) => v === right.key)
+                          .map(([k]) => k)
+                      : [];
+
+                    return (
+                      <div key={rIdx} className="grid grid-cols-12 gap-2 items-stretch">
+                        {/* Column 1: Left Premise */}
+                        <div className="col-span-5 flex">
+                          {left ? (
+                            <button
+                              type="button"
+                              disabled={locked}
+                              onClick={() => setActiveMatchingLeft(left.num)}
+                              className={`w-full flex items-start gap-2 p-2.5 rounded-xl border text-left transition ${
+                                locked ? "cursor-default" : "cursor-pointer"
+                              } ${
+                                isFocused
+                                  ? "border-2 border-[#0F5132] bg-emerald-50 shadow-2xs"
+                                  : pairedKey
+                                  ? "border-emerald-300 bg-white"
+                                  : "border-slate-200 bg-white hover:border-slate-300"
+                              }`}
+                            >
+                              <span
+                                className={`w-6 h-6 rounded-lg text-xs font-extrabold flex items-center justify-center shrink-0 mt-0.5 ${
+                                  pairedKey ? badgeTone : "bg-slate-200 text-slate-900"
+                                }`}
+                              >
+                                {left.num}
+                              </span>
+                              <span className="min-w-0 flex-1">
+                                <span className="block text-xs font-bold text-slate-900 leading-snug">
+                                  {left.labelEn}
+                                </span>
+                                {left.labelBn && (
+                                  <span className="block text-[11px] font-normal text-slate-400 leading-snug mt-0.5">
+                                    {left.labelBn}
+                                  </span>
+                                )}
+                              </span>
+                            </button>
+                          ) : (
+                            <div className="w-full" />
                           )}
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  {/* Center Visual Connector Pills */}
-                  <div className="lg:col-span-2 flex lg:flex-col flex-wrap justify-center items-center gap-2">
-                    {leftItems.map((it, idx) => {
-                      const paired = pairMap[it.num];
-                      return (
-                        <div
-                          key={it.num}
-                          className={`px-3 py-1 rounded-full text-xs font-extrabold tracking-wide shadow-2xs ${
-                            paired
-                              ? idx % 2 === 0
-                                ? "bg-[#0F5132] text-white"
-                                : "bg-amber-600 text-white"
-                              : "bg-slate-200 text-slate-500"
-                          }`}
-                        >
-                          {it.num} → {paired ? paired.toUpperCase() : "?"}
                         </div>
-                      );
-                    })}
-                  </div>
 
-                  {/* Right Choices */}
-                  <div className="lg:col-span-5 space-y-2">
-                    {rightChoices.map((rc) => {
-                      const usedBy = Object.entries(pairMap)
-                        .filter(([, v]) => v === rc.key)
-                        .map(([k]) => k);
-                      return (
-                        <button
-                          key={rc.key}
-                          type="button"
-                          disabled={locked}
-                          onClick={() => {
-                            const targetLeft = activeMatchingLeft || leftItems[0]?.num || "1";
-                            const nextMap = { ...pairMap, [targetLeft]: rc.key };
-                            setAnswers((prev) => ({
-                              ...prev,
-                              [q.id]: serializeMatchingAnswerMap(leftItems, nextMap),
-                            }));
-                            // Auto-advance focus to next unpaired left item
-                            const nextUnpaired = leftItems.find(
-                              (li) => li.num !== targetLeft && !nextMap[li.num]
-                            );
-                            if (nextUnpaired) setActiveMatchingLeft(nextUnpaired.num);
-                          }}
-                          className={`w-full flex items-center justify-between gap-2 p-3 rounded-xl border text-left text-xs transition cursor-pointer ${
-                            usedBy.length > 0
-                              ? "border-emerald-300 bg-emerald-50/60 font-semibold text-slate-900"
-                              : "border-slate-200 bg-white hover:border-emerald-300 text-slate-800"
-                          }`}
-                        >
-                          <span className="flex items-center gap-2">
-                            <span className="w-6 h-6 rounded-lg bg-slate-200 text-slate-900 font-extrabold uppercase flex items-center justify-center shrink-0">
-                              {rc.key}
-                            </span>
-                            <span>{rc.cleanText}</span>
-                          </span>
-                          {usedBy.length > 0 && (
-                            <span className="text-[11px] font-extrabold text-[#0F5132] shrink-0">
-                              #{usedBy.join(",")}
-                            </span>
+                        {/* Column 2: Center Match Connector Slot */}
+                        <div className="col-span-2 flex items-center justify-center">
+                          {left ? (
+                            pairedKey ? (
+                              <button
+                                type="button"
+                                disabled={locked}
+                                title={locked ? "" : "Click to unpair"}
+                                onClick={() => {
+                                  if (locked) return;
+                                  const nextMap = { ...pairMap };
+                                  delete nextMap[left.num];
+                                  setAnswers((prev) => ({
+                                    ...prev,
+                                    [q.id]: serializeMatchingAnswerMap(leftItems, nextMap),
+                                  }));
+                                  setActiveMatchingLeft(left.num);
+                                }}
+                                className={`px-2 py-1.5 rounded-full text-[11px] font-extrabold tracking-wide shadow-2xs flex items-center gap-1 ${badgeTone} ${
+                                  locked ? "" : "cursor-pointer hover:opacity-90"
+                                }`}
+                              >
+                                <span>
+                                  {left.num}⇄{pairedKey.toUpperCase()}
+                                </span>
+                                {!locked && <span className="text-[10px] opacity-80">✕</span>}
+                              </button>
+                            ) : (
+                              <div
+                                className={`px-2.5 py-1 rounded-full text-[11px] font-bold border ${
+                                  isFocused
+                                    ? "border-[#0F5132] text-[#0F5132] bg-emerald-50"
+                                    : "border-dashed border-slate-300 text-slate-400 bg-white"
+                                }`}
+                              >
+                                {left.num}→?
+                              </div>
+                            )
+                          ) : null}
+                        </div>
+
+                        {/* Column 3: Right Choice */}
+                        <div className="col-span-5 flex">
+                          {right ? (
+                            <button
+                              type="button"
+                              disabled={locked}
+                              onClick={() => {
+                                const targetLeft = activeMatchingLeft || leftItems[0]?.num || "1";
+                                const nextMap = { ...pairMap, [targetLeft]: right.key };
+                                setAnswers((prev) => ({
+                                  ...prev,
+                                  [q.id]: serializeMatchingAnswerMap(leftItems, nextMap),
+                                }));
+                                const nextUnpaired = leftItems.find(
+                                  (li) => li.num !== targetLeft && !nextMap[li.num]
+                                );
+                                if (nextUnpaired) setActiveMatchingLeft(nextUnpaired.num);
+                              }}
+                              className={`w-full flex items-start justify-between gap-2 p-2.5 rounded-xl border text-left transition ${
+                                locked ? "cursor-default" : "cursor-pointer"
+                              } ${
+                                usedByNums.length > 0
+                                  ? "border-emerald-400 bg-emerald-50/70"
+                                  : "border-slate-200 bg-white hover:border-emerald-300"
+                              }`}
+                            >
+                              <span className="flex items-start gap-2 min-w-0 flex-1">
+                                <span className="w-6 h-6 rounded-lg bg-slate-800 text-white text-xs font-extrabold uppercase flex items-center justify-center shrink-0 mt-0.5">
+                                  {right.key}
+                                </span>
+                                <span className="min-w-0 flex-1">
+                                  <span className="block text-xs font-bold text-slate-900 leading-snug">
+                                    {right.mainEn}
+                                  </span>
+                                  {right.subBn && (
+                                    <span className="block text-[11px] font-normal text-slate-400 leading-snug mt-0.5">
+                                      {right.subBn}
+                                    </span>
+                                  )}
+                                </span>
+                              </span>
+                              {usedByNums.length > 0 && (
+                                <span className="px-1.5 py-0.5 rounded-md bg-[#0F5132] text-white text-[10px] font-extrabold shrink-0">
+                                  #{usedByNums.join(",")}
+                                </span>
+                              )}
+                            </button>
+                          ) : (
+                            <div className="w-full" />
                           )}
-                        </button>
-                      );
-                    })}
-                  </div>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             );
@@ -1232,28 +1388,32 @@ export default function WebPracticeAndLive({
             {displayOptions.map((opt, oIdx) => {
               const letter = String.fromCharCode(65 + oIdx);
               const selected = val === opt;
+              const { mainEn, subBn } = splitOptionEnBn(opt);
               return (
                 <button
                   key={oIdx}
                   type="button"
                   disabled={locked}
                   onClick={() => setAnswers((prev) => ({ ...prev, [q.id]: opt }))}
-                  className={`flex items-center gap-3 p-3.5 rounded-2xl border-2 text-left text-xs transition ${
+                  className={`flex items-start gap-3 p-3.5 rounded-2xl border-2 text-left text-xs transition ${
                     locked ? "opacity-85 cursor-not-allowed" : "cursor-pointer"
                   } ${
                     selected
-                      ? "bg-emerald-50 border-[#0F5132] font-bold text-[#0F5132] shadow-2xs"
-                      : "bg-[#F8F7F4] border-slate-200 hover:border-emerald-300 text-slate-800"
+                      ? "bg-emerald-50 border-[#0F5132] text-[#0F5132] shadow-2xs"
+                      : "bg-[#F8F7F4] border-slate-200 hover:border-emerald-300 text-slate-900"
                   }`}
                 >
                   <span
-                    className={`w-7 h-7 rounded-xl flex items-center justify-center text-xs font-extrabold shrink-0 ${
+                    className={`w-7 h-7 rounded-xl flex items-center justify-center text-xs font-extrabold shrink-0 mt-0.5 ${
                       selected ? "bg-[#0F5132] text-white" : "bg-white border border-slate-300 text-slate-700"
                     }`}
                   >
                     {letter}
                   </span>
-                  <span className="leading-snug">{opt}</span>
+                  <span className="leading-snug min-w-0 flex-1">
+                    <span className="block font-bold text-slate-900">{mainEn}</span>
+                    {subBn && <span className="block text-[11px] font-normal text-slate-400 mt-0.5">{subBn}</span>}
+                  </span>
                 </button>
               );
             })}
@@ -2177,16 +2337,97 @@ export default function WebPracticeAndLive({
               </div>
             </div>
 
-            {embedLiveOpen && isJitsiRoom && (
-              <div className="rounded-2xl overflow-hidden border-2 border-[#0F5132] bg-slate-950 shadow-lg">
-                <iframe
-                  src={`${liveMeetingUrl}#userInfo.displayName="${encodeURIComponent(myName)}"`}
-                  allow="camera; microphone; fullscreen; display-capture; autoplay"
-                  className="w-full h-[68vh] border-0"
-                  title="SPARC Live Circle Room"
-                />
-              </div>
-            )}
+            {embedLiveOpen && isJitsiRoom && (() => {
+              const targetChNo = activeChapter?.chapterNo ?? activeCircle?.currentGroupChapter ?? 1;
+              const chPdfs = activeCircle
+                ? liveSessionFiles.filter((f) => f.circleId === activeCircle.id && f.chapterNo === targetChNo)
+                : [];
+              const livePdfUrl =
+                activeSessionPdfUrl || chPdfs[0]?.fileUrl || activeChapterSession?.slideUploadUrl || "";
+
+              return (
+                <div className="space-y-2.5">
+                  {/* Live In-Call PDF Upload & Split-Screen Presenter Bar */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-slate-900 text-white text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-bold text-emerald-300">
+                        {isBn ? "📄 লাইভ সেশন PDF টুলবার:" : "📄 Live Room PDF Toolbar:"}
+                      </span>
+                      {activeCircle && (
+                        <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold cursor-pointer">
+                          <span>{uploadingSlidePdf ? "Uploading…" : isBn ? "📤 PDF আপলোড করুন" : "📤 Upload PDF in Live Room"}</span>
+                          <input
+                            type="file"
+                            accept=".pdf,application/pdf"
+                            disabled={uploadingSlidePdf}
+                            className="hidden"
+                            onChange={(e) => {
+                              const f = e.target.files?.[0];
+                              if (f) uploadLiveSlidePdf(f);
+                              e.currentTarget.value = "";
+                            }}
+                          />
+                        </label>
+                      )}
+                      {chPdfs.length > 0 && (
+                        <select
+                          value={livePdfUrl}
+                          onChange={(e) => {
+                            setActiveSessionPdfUrl(e.target.value);
+                            setLiveSplitPdfOpen(true);
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-white text-xs"
+                        >
+                          {chPdfs.map((f) => (
+                            <option key={f.id} value={f.fileUrl}>
+                              📄 {f.title || f.fileName} ({f.uploaderName})
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
+                    {livePdfUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setLiveSplitPdfOpen((v) => !v)}
+                        className="px-3 py-1.5 rounded-lg bg-amber-400 text-slate-950 font-extrabold cursor-pointer"
+                      >
+                        {liveSplitPdfOpen
+                          ? isBn ? "পূর্ণ ভিডিও মোড" : "Full Video Mode"
+                          : isBn ? "📺 পাশাপাশি PDF স্লাইড দেখুন" : "📺 Split-Screen PDF Slides"}
+                      </button>
+                    )}
+                  </div>
+
+                  <div className={`grid grid-cols-1 ${liveSplitPdfOpen && livePdfUrl ? "lg:grid-cols-12" : ""} gap-3`}>
+                    <div className={`${liveSplitPdfOpen && livePdfUrl ? "lg:col-span-7" : ""} rounded-2xl overflow-hidden border-2 border-[#0F5132] bg-slate-950 shadow-lg`}>
+                      <iframe
+                        src={`${liveMeetingUrl}#userInfo.displayName="${encodeURIComponent(myName)}"`}
+                        allow="camera; microphone; fullscreen; display-capture; autoplay"
+                        className="w-full h-[68vh] border-0"
+                        title="SPARC Live Batch Room"
+                      />
+                    </div>
+                    {liveSplitPdfOpen && livePdfUrl && (
+                      <div className="lg:col-span-5 rounded-2xl overflow-hidden border-2 border-indigo-300 bg-white shadow-lg flex flex-col">
+                        <div className="px-3 py-2 bg-indigo-950 text-white text-xs font-bold flex items-center justify-between">
+                          <span className="truncate">📄 Live Session PDF Viewer</span>
+                          <a href={livePdfUrl} target="_blank" rel="noreferrer" className="underline text-amber-300 shrink-0">
+                            Open ↗
+                          </a>
+                        </div>
+                        <iframe
+                          src={buildSlideEmbedUrl(livePdfUrl)}
+                          className="w-full h-[63vh] border-0 bg-white"
+                          title="Live Session Split PDF"
+                          allowFullScreen
+                        />
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
           </Card>
 
           {activeChapter?.slidePlan && activeChapter.slidePlan.length > 0 && (
@@ -2211,121 +2452,203 @@ export default function WebPracticeAndLive({
             </Card>
           )}
 
-          {/* ALWAYS-AVAILABLE LIVE SESSION SLIDE STUDIO & EMBEDDED VIEWER */}
-          {activeCircle && (
-            <Card className="space-y-4 border-indigo-200 bg-gradient-to-br from-indigo-50/40 via-white to-emerald-50/30">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-indigo-100 text-indigo-900">
-                    📊 লাইভ সেশন স্লাইড স্টুডিও ও ভিউয়ার
-                  </span>
-                  <h3 className="text-base font-extrabold text-slate-900 mt-1">
-                    অধ্যায় {activeChapter?.chapterNo ?? activeCircle.currentGroupChapter} — প্রেজেন্টেশন স্লাইড
-                  </h3>
-                  <p className="text-xs text-slate-600">
-                    উপস্থাপক:{" "}
-                    <strong>
-                      {activeChapterSession?.presenterName ||
-                        profiles.find((p) => p.id === activeChapterSession?.presenterUserId)?.name ||
-                        profiles.find((p) => p.id === activeCircle.circleLeadId)?.name ||
-                        "সদস্য / উপস্থাপক"}
-                    </strong>{" "}
-                    • সরাসরি PDF ফাইল আপলোড করুন অথবা Google Slides / Canva / Drive লিংক যুক্ত করুন।
-                  </p>
+          {/* ALWAYS-AVAILABLE LIVE SESSION PDF & PRESENTATION HUB */}
+          {activeCircle && (() => {
+            const targetChNo = activeChapter?.chapterNo ?? activeCircle.currentGroupChapter ?? 1;
+            const chFiles = liveSessionFiles.filter(
+              (f) => f.circleId === activeCircle.id && f.chapterNo === targetChNo
+            );
+            const currentPreviewUrl =
+              activeSessionPdfUrl || chFiles[0]?.fileUrl || activeChapterSession?.slideUploadUrl || "";
+            const canUploadPdf =
+              canManageLive ||
+              activeCircle.memberIds.includes(myUid) ||
+              !activeChapterSession?.presenterUserId ||
+              activeChapterSession.presenterUserId === myUid;
+
+            return (
+              <Card className="space-y-4 border-indigo-200 bg-gradient-to-br from-indigo-50/40 via-white to-emerald-50/30">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-indigo-100 text-indigo-900">
+                      {isBn ? "📄 লাইভ সেশন PDF ও প্রেজেন্টেশন স্লাইড হাব" : "📄 Live Session PDF & Slide Hub"}
+                    </span>
+                    <h3 className="text-base font-extrabold text-slate-900 mt-1">
+                      {isBn
+                        ? `অধ্যায় ${targetChNo} — সেশন PDF ও প্রেজেন্টেশন ফাইল (${chFiles.length})`
+                        : `Chapter ${targetChNo} — Live Session PDFs & Slides (${chFiles.length})`}
+                    </h3>
+                    <p className="text-xs text-slate-600">
+                      {isBn ? "উপস্থাপক:" : "Presenter:"}{" "}
+                      <strong>
+                        {activeChapterSession?.presenterName ||
+                          profiles.find((p) => p.id === activeChapterSession?.presenterUserId)?.name ||
+                          profiles.find((p) => p.id === activeCircle.circleLeadId)?.name ||
+                          (isBn ? "ব্যাচ উপস্থাপক" : "Batch Presenter")}
+                      </strong>{" "}
+                      • {isBn
+                        ? "সরাসরি সেশনের PDF স্লাইড বা হ্যান্ডআউট আপলোড করুন এবং রুমের ভেতরেই দেখুন।"
+                        : "Upload session PDF slides/handouts directly and view them right inside the live room."}
+                    </p>
+                  </div>
+
+                  {currentPreviewUrl && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Btn variant="ghost" onClick={() => setShowSlideEmbed((v) => !v)}>
+                        {showSlideEmbed
+                          ? isBn ? "প্রিভিউ লুকান" : "Hide Preview"
+                          : isBn ? "📺 স্লাইড / PDF দেখুন" : "📺 View PDF / Slides"}
+                      </Btn>
+                      <a
+                        href={currentPreviewUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0F5132] text-white text-xs font-bold"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" /> {isBn ? "ফুল স্ক্রিনে খুলুন" : "Open Full PDF"}
+                      </a>
+                    </div>
+                  )}
                 </div>
 
-                {activeChapterSession?.slideUploadUrl && (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Btn variant="ghost" onClick={() => setShowSlideEmbed((v) => !v)}>
-                      {showSlideEmbed ? "প্রিভিউ লুকান" : "📺 রুমের ভেতরেই স্লাইড দেখুন"}
-                    </Btn>
-                    <a
-                      href={activeChapterSession.slideUploadUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0F5132] text-white text-xs font-bold"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" /> ফুল স্ক্রিনে খুলুন
-                    </a>
+                {/* Uploaded Session PDFs List */}
+                {chFiles.length > 0 && (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                    {chFiles.map((f) => {
+                      const isActive = currentPreviewUrl === f.fileUrl;
+                      const canDel = canManageLive || f.uploaderId === myUid;
+                      return (
+                        <div
+                          key={f.id}
+                          className={`flex items-center justify-between gap-2 p-2.5 rounded-xl border text-xs ${
+                            isActive ? "border-[#0F5132] bg-emerald-50/70" : "border-slate-200 bg-white"
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActiveSessionPdfUrl(f.fileUrl);
+                              setShowSlideEmbed(true);
+                            }}
+                            className="text-left min-w-0 flex-1 cursor-pointer"
+                          >
+                            <p className="font-bold text-slate-900 truncate">📄 {f.title || f.fileName}</p>
+                            <p className="text-[11px] text-slate-500 truncate">
+                              {isBn ? "আপলোডার:" : "By:"} {f.uploaderName}
+                            </p>
+                          </button>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <a
+                              href={f.fileUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold"
+                            >
+                              PDF ↗
+                            </a>
+                            {canDel && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    await deleteLiveSessionPdf(f.id);
+                                    if (activeSessionPdfUrl === f.fileUrl) setActiveSessionPdfUrl("");
+                                    notify(isBn ? "পিডিএফ ফাইল মুছে ফেলা হয়েছে।" : "PDF removed.", "ok");
+                                    onRefresh();
+                                  } catch (er) {
+                                    notify(friendlyError(er), "err");
+                                  }
+                                }}
+                                className="px-2 py-1 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 font-bold cursor-pointer"
+                              >
+                                ✕
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
-              </div>
 
-              {/* Embedded Slide Viewer */}
-              {activeChapterSession?.slideUploadUrl && showSlideEmbed && (
-                <div className="rounded-2xl overflow-hidden border-2 border-indigo-200 bg-slate-900 shadow-sm">
-                  <iframe
-                    src={buildSlideEmbedUrl(activeChapterSession.slideUploadUrl)}
-                    className="w-full h-[460px] border-0 bg-white"
-                    title={`Live Slide Chapter ${activeChapter?.chapterNo ?? 1}`}
-                    allowFullScreen
-                  />
-                </div>
-              )}
-
-              {/* Upload / Attach Controls (Managers, Assigned Presenter, or First-time Upload) */}
-              {(canManageLive ||
-                !activeChapterSession?.presenterUserId ||
-                activeChapterSession.presenterUserId === myUid) && (
-                <div className="p-3.5 rounded-xl bg-white border border-slate-200 space-y-3">
-                  <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-center">
-                    <div className="md:col-span-6 flex gap-2">
-                      <input
-                        value={slideUrlInput}
-                        onChange={(e) => setSlideUrlInput(e.target.value)}
-                        placeholder="Google Slides / Canva / PDF স্লাইড লিংক দিন…"
-                        className={inputCls}
-                      />
-                      <Btn busy={savingSlide} onClick={() => upsertLiveSlide()}>
-                        স্লাইড সেভ
-                      </Btn>
-                    </div>
-
-                    <div className="md:col-span-3">
-                      <label className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-200 text-xs font-bold cursor-pointer">
-                        <span>{uploadingSlidePdf ? "আপলোড হচ্ছে…" : "📤 PDF ফাইল আপলোড"}</span>
-                        <input
-                          type="file"
-                          accept=".pdf,application/pdf"
-                          disabled={uploadingSlidePdf}
-                          className="hidden"
-                          onChange={(e) => {
-                            const f = e.target.files?.[0];
-                            if (f) uploadLiveSlidePdf(f);
-                            e.currentTarget.value = "";
-                          }}
-                        />
-                      </label>
-                    </div>
-
-                    {canManageLive && activeCircle.memberIds.length > 0 && (
-                      <div className="md:col-span-3">
-                        <select
-                          value={selectedPresenterId || activeChapterSession?.presenterUserId || ""}
-                          onChange={(e) => {
-                            const nextId = e.target.value;
-                            setSelectedPresenterId(nextId);
-                            if (nextId) upsertLiveSlide(undefined, nextId);
-                          }}
-                          className={`${inputCls} text-xs font-semibold`}
-                        >
-                          <option value="">🎤 উপস্থাপক নির্বাচন করুন…</option>
-                          {activeCircle.memberIds.map((uid) => {
-                            const name = profiles.find((p) => p.id === uid)?.name ?? "সহপাঠী";
-                            return (
-                              <option key={uid} value={uid}>
-                                🎤 {name}
-                              </option>
-                            );
-                          })}
-                        </select>
-                      </div>
-                    )}
+                {/* Embedded PDF / Slide Viewer */}
+                {currentPreviewUrl && showSlideEmbed && (
+                  <div className="rounded-2xl overflow-hidden border-2 border-indigo-200 bg-slate-900 shadow-sm">
+                    <iframe
+                      src={buildSlideEmbedUrl(currentPreviewUrl)}
+                      className="w-full h-[460px] border-0 bg-white"
+                      title={`Live Slide Chapter ${targetChNo}`}
+                      allowFullScreen
+                    />
                   </div>
-                </div>
-              )}
-            </Card>
-          )}
+                )}
+
+                {/* Always-Visible PDF Upload & Slide Link Bar for Batch Members */}
+                {canUploadPdf && (
+                  <div className="p-3.5 rounded-xl bg-white border border-slate-200 space-y-3">
+                    <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-center">
+                      <div className="md:col-span-4">
+                        <label className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-[#0F5132] hover:opacity-95 text-white text-xs font-bold cursor-pointer shadow-xs">
+                          <span>
+                            {uploadingSlidePdf
+                              ? isBn ? "পিডিএফ আপলোড হচ্ছে…" : "Uploading PDF…"
+                              : isBn ? "📤 ডিভাইস থেকে সেশন PDF আপলোড করুন" : "📤 Upload Live Session PDF"}
+                          </span>
+                          <input
+                            type="file"
+                            accept=".pdf,application/pdf"
+                            disabled={uploadingSlidePdf}
+                            className="hidden"
+                            onChange={(e) => {
+                              const f = e.target.files?.[0];
+                              if (f) uploadLiveSlidePdf(f);
+                              e.currentTarget.value = "";
+                            }}
+                          />
+                        </label>
+                      </div>
+
+                      <div className="md:col-span-5 flex gap-2">
+                        <input
+                          value={slideUrlInput}
+                          onChange={(e) => setSlideUrlInput(e.target.value)}
+                          placeholder={isBn ? "অথবা Google Slides / PDF লিংক দিন…" : "Or paste Slides / PDF URL…"}
+                          className={inputCls}
+                        />
+                        <Btn busy={savingSlide} onClick={() => upsertLiveSlide()}>
+                          {isBn ? "লিংক সেভ" : "Save Link"}
+                        </Btn>
+                      </div>
+
+                      {canManageLive && activeCircle.memberIds.length > 0 && (
+                        <div className="md:col-span-3">
+                          <select
+                            value={selectedPresenterId || activeChapterSession?.presenterUserId || ""}
+                            onChange={(e) => {
+                              const nextId = e.target.value;
+                              setSelectedPresenterId(nextId);
+                              if (nextId) upsertLiveSlide(undefined, nextId);
+                            }}
+                            className={`${inputCls} text-xs font-semibold`}
+                          >
+                            <option value="">{isBn ? "🎤 উপস্থাপক নির্বাচন করুন…" : "🎤 Assign Presenter…"}</option>
+                            {activeCircle.memberIds.map((uid) => {
+                              const name = profiles.find((p) => p.id === uid)?.name ?? "Member";
+                              return (
+                                <option key={uid} value={uid}>
+                                  🎤 {name}
+                                </option>
+                              );
+                            })}
+                          </select>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </Card>
+            );
+          })()}
 
           {/* LIVE GROUP DISCUSSION INSIDE SESSION ROOM */}
           {activeCircle && (
@@ -2410,7 +2733,7 @@ export default function WebPracticeAndLive({
         >
           <div className="space-y-5">
             <SectionCard
-              title={isBn ? "৮০% কোহর্ট গেট" : "80% Cohort Gate"}
+              title={isBn ? "৮০% ব্যাচ গেট" : "80% Batch Gate"}
               subtitle={`${cohortGate.completedMembers}/${cohortGate.totalMembers} (${cohortGate.percent}%)`}
               right={
                 !cohortGate.gateMet && (
@@ -2427,8 +2750,8 @@ export default function WebPracticeAndLive({
                     ? "৮০% লক্ষ্য পূর্ণ হওয়ায় পরবর্তী অধ্যায় আনলক আছে।"
                     : "80% goal met — next chapter is unlocked."
                   : isBn
-                  ? "প্রয়োজনে মেন্টর হিসেবে পরবর্তী অধ্যায় আগে থেকেই খুলে দিতে পারেন।"
-                  : "As mentor/host, you can manually unlock the next chapter early."}
+                  ? "প্রয়োজনে মেন্টর বা স্টার্টার হিসেবে পরবর্তী অধ্যায় আগে থেকেই খুলে দিতে পারেন।"
+                  : "As mentor/starter, you can manually unlock the next chapter early."}
               </p>
             </SectionCard>
 

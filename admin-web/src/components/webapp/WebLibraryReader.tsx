@@ -553,26 +553,34 @@ export default function WebLibraryReader({
                   key={book.id}
                   className="flex flex-col justify-between hover:border-brand/40 transition"
                 >
-                  <div className="space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <Pill tone="emerald">{book.category || (isBn ? "একাডেমিক" : "Academic")}</Pill>
-                      {book.isFirstChapterFree && (
-                        <Pill tone="amber">{isBn ? "১ম অধ্যায় ফ্রি" : "Ch. 1 Free"}</Pill>
-                      )}
+                  <div className="space-y-3">
+                    <div className="flex items-start gap-3.5">
+                      <img
+                        src={book.coverUrl}
+                        alt={book.title}
+                        className="w-20 h-28 rounded-xl object-cover border border-line shadow-sm shrink-0 bg-surface-2"
+                      />
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Pill tone="emerald">{book.category || (isBn ? "একাডেমিক" : "Academic")}</Pill>
+                          {book.isFirstChapterFree && (
+                            <Pill tone="amber">{isBn ? "১ম বই ব্যাচ ফ্রি" : "1st Batch Free"}</Pill>
+                          )}
+                        </div>
+                        <h3 className="text-sm sm:text-base font-semibold text-ink leading-snug line-clamp-2">
+                          {book.title}
+                        </h3>
+                        <p className="text-xs font-medium text-brand truncate">{book.author}</p>
+                        <p className="text-[11px] text-muted">
+                          {chCount} {isBn ? "অধ্যায়" : "chapters"}
+                          {book.physicalPriceBdt > 0 ? ` · ৳${book.physicalPriceBdt} ${isBn ? "প্রিন্ট" : "print"}` : ""}
+                        </p>
+                      </div>
                     </div>
 
-                    <div>
-                      <h3 className="text-base font-semibold text-ink leading-snug">{book.title}</h3>
-                      {book.subtitle && (
-                        <p className="text-xs text-muted mt-0.5 line-clamp-2">{book.subtitle}</p>
-                      )}
-                      <p className="text-xs font-medium text-brand mt-1">{book.author}</p>
-                    </div>
-
-                    <p className="text-xs text-muted">
-                      {chCount} {isBn ? "অধ্যায়" : "chapters"}
-                      {book.physicalPriceBdt > 0 ? ` · ৳${book.physicalPriceBdt} ${isBn ? "প্রিন্ট" : "print"}` : ""}
-                    </p>
+                    {book.subtitle && (
+                      <p className="text-xs text-muted line-clamp-2">{book.subtitle}</p>
+                    )}
                   </div>
 
                   <div className="pt-4 mt-4 border-t border-line flex items-center gap-2">
@@ -589,6 +597,18 @@ export default function WebLibraryReader({
                         ? "পড়ুন"
                         : "Open Reader"}
                     </Btn>
+                    {!isGuest && onJumpToModule && (
+                      <Btn
+                        variant="ghost"
+                        title={isBn ? "স্টাডি ব্যাচে যুক্ত হোন" : "Join Study Batch"}
+                        onClick={() => {
+                          onSelectBookId(book.id);
+                          onJumpToModule("circle");
+                        }}
+                      >
+                        {isBn ? "ব্যাচ" : "Batch"}
+                      </Btn>
+                    )}
                     {book.physicalPriceBdt > 0 && (
                       <Btn
                         variant="ghost"

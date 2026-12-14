@@ -104,7 +104,7 @@ function VerifyInner() {
             />
             <Info label="ইস্যুর তারিখ / Issued On" value={shortDate(res.issued_at)} />
             {res.book_title && <Info label="পঠিত গ্রন্থ / Book" value={res.book_title} />}
-            {res.circle_name && <Info label="স্টাডি সার্কেল / Cohort" value={res.circle_name} />}
+            {res.circle_name && <Info label="স্টাডি ব্যাচ / Study Batch" value={res.circle_name} />}
           </div>
           <p className="text-xs text-emerald-900 pt-2 border-t border-emerald-200 flex items-center gap-1.5">
             <ShieldCheck className="w-4 h-4" /> {res.title}

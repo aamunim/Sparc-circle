@@ -18,6 +18,8 @@ import { friendlyError, server, shortDate } from "@/lib/server";
 import {
   PROGRESS_STAGES,
   computeCircleChapterGate,
+  joinOrUnlockBookBatch,
+  sendFacilitatorPushAlarm,
   type AppLang,
   type ProgressStage,
   type WebBook,
@@ -64,12 +66,14 @@ interface Props {
   pokes: WebPoke[];
   notify: (msg: string, tone?: "ok" | "err") => void;
   onRefresh: () => void;
+  onOpenWallet?: () => void;
 }
 
 const POKE_PRESETS = [
-  "সহপাঠী, এই সপ্তাহের অধ্যায় পড়া কেমন চলছে? 📚",
-  "শুক্রবারের লাইভ সেশনে আপনার মতামত শোনার অপেক্ষায় আছি! 🎯",
-  "চলেন আজ ২৫ মিনিট একসাথে অধ্যায়টি পড়ি! 🔥",
+  "👋 চলুন একসাথে এই অধ্যায়টি শেষ করি! (Let's finish this chapter together!)",
+  "⏰ আজকের ব্যাচের লাইভ সেশনে দেখা হচ্ছে! (See you in tonight's live session!)",
+  "📖 ৮০% ব্যাচ গেট পূর্ণ করতে আপনার অনুশীলনীটি প্রয়োজন! (Your practice helps unlock our 80% Batch Gate!)",
+  "🔥 আজ ২৫ মিনিট একসাথে অধ্যায়টি পড়ি! (Let's read 25 mins together today!)",
 ];
 
 export default function WebCircleHub({
@@ -93,6 +97,7 @@ export default function WebCircleHub({
   pokes,
   notify,
   onRefresh,
+  onOpenWallet,
 }: Props) {
   const isBn = lang === "bn";
   const [circleSegment, setCircleSegment] = useState<"discussion" | "peers" | "polls">("discussion");
@@ -109,10 +114,29 @@ export default function WebCircleHub({
   const [newInviteCode, setNewInviteCode] = useState("");
   const [creating, setCreating] = useState(false);
 
-  // Join circle form
+  // Join circle & 2nd+ batch unlock state
   const [joinCircleId, setJoinCircleId] = useState("");
   const [joinCode, setJoinCode] = useState("");
   const [joining, setJoining] = useState(false);
+  const [unlockPrompt, setUnlockPrompt] = useState<{
+    circleId: string;
+    code?: string;
+    feeBdt: number;
+    balanceBdt: number;
+    message: string;
+  } | null>(null);
+
+  // Peer Poke modal state
+  const [pokeModalTarget, setPokeModalTarget] = useState<{ uid: string; name: string } | null>(null);
+  const [customPokeMsg, setCustomPokeMsg] = useState("");
+
+  // Facilitator Push Notification & Push Alarm modal state
+  const [showAlarmModal, setShowAlarmModal] = useState(false);
+  const [alarmMode, setAlarmMode] = useState<"alarm" | "push">("alarm");
+  const [alarmTitle, setAlarmTitle] = useState("");
+  const [alarmBody, setAlarmBody] = useState("");
+  const [alarmWhen, setAlarmWhen] = useState("");
+  const [sendingAlarm, setSendingAlarm] = useState(false);
 
   // Debate composer
   const [stance, setStance] = useState<"support" | "counter" | "synthesis">("support");
@@ -266,19 +290,49 @@ export default function WebCircleHub({
     }
   };
 
-  const handleJoinCircle = async (circleId: string, code?: string) => {
+  const handleJoinCircle = async (circleId: string, code?: string, payFromWallet = false) => {
     setJoining(true);
     try {
-      const { error } = await server().rpc("join_circle_with_code_rpc", {
-        p_circle_id: circleId,
-        ...(code && code.trim() ? { p_invite_code: code.trim() } : {}),
+      const res = await joinOrUnlockBookBatch({
+        circleId,
+        inviteCode: code?.trim() || null,
+        payFromWallet,
       });
-      if (error) throw error;
-      notify("✓ স্টাডি সার্কেলে সফলভাবে যুক্ত হয়েছেন!", "ok");
-      setShowJoinModal(false);
-      setJoinCode("");
-      onSelectCircleId(circleId);
-      onRefresh();
+      if (res.invalid_invite_code) {
+        notify(isBn ? res.message_bn || "সঠিক আমন্ত্রণ কোড দিন।" : res.message_en || "Invalid invite code.", "err");
+        return;
+      }
+      if (res.requires_unlock) {
+        setUnlockPrompt({
+          circleId,
+          code,
+          feeBdt: Number(res.fee_bdt ?? 250),
+          balanceBdt: Number(res.wallet_balance_bdt ?? 0),
+          message:
+            (isBn ? res.message_bn : res.message_en) ||
+            (isBn
+              ? `আপনার ১ম বইয়ের স্টাডি ব্যাচ ফ্রি অ্যাক্সেসে চালু আছে! এই নতুন বইয়ের ব্যাচে যুক্ত হতে ৳${res.fee_bdt ?? 250} ওয়ালেট থেকে আনলক করুন।`
+              : `Your 1st book study batch is free! Unlock this additional book batch for BDT ${res.fee_bdt ?? 250} from your wallet.`),
+        });
+        return;
+      }
+      if (res.joined) {
+        notify(
+          res.unlock_source === "first_free"
+            ? isBn
+              ? "🎁 অভিনন্দন! আপনার ১ম বইয়ের স্টাডি ব্যাচে সম্পূর্ণ ফ্রি অ্যাক্সেস চালু হয়েছে!"
+              : "🎁 Joined! Your 1st Book Study Batch is unlocked for FREE!"
+            : isBn
+            ? "✓ স্টাডি ব্যাচে সফলভাবে যুক্ত হয়েছেন!"
+            : "✓ Successfully joined Study Batch!",
+          "ok"
+        );
+        setUnlockPrompt(null);
+        setShowJoinModal(false);
+        setJoinCode("");
+        onSelectCircleId(circleId);
+        onRefresh();
+      }
     } catch (er) {
       notify(friendlyError(er), "err");
     } finally {
@@ -286,13 +340,56 @@ export default function WebCircleHub({
     }
   };
 
+  const handleSendFacilitatorAlarm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeCircle) return;
+    if (!alarmBody.trim()) {
+      notify(isBn ? "বার্তা লিখুন।" : "Please enter an alert message.", "err");
+      return;
+    }
+    setSendingAlarm(true);
+    try {
+      await sendFacilitatorPushAlarm({
+        circleId: activeCircle.id,
+        title:
+          alarmTitle.trim() ||
+          (alarmMode === "alarm"
+            ? `⏰ ${activeCircle.name} — Study Alarm`
+            : `🔔 ${activeCircle.name} — Batch Notice`),
+        message: alarmBody.trim(),
+        isAlarm: alarmMode === "alarm",
+        scheduledFor: alarmWhen ? new Date(alarmWhen).toISOString() : null,
+        actionUrl: activeCircle.defaultMeetingUrl || "",
+      });
+      notify(
+        alarmMode === "alarm"
+          ? isBn
+            ? "⏰ ব্যাচের সকল সদস্যের ফোনে পুশ অ্যালার্ম পাঠানো হয়েছে!"
+            : "⏰ Ringing Push Alarm sent to all batch members!"
+          : isBn
+          ? "🔔 ব্যাচে পুশ নোটিফিকেশন পাঠানো হয়েছে!"
+          : "🔔 Push Notification sent to batch members!",
+        "ok"
+      );
+      setShowAlarmModal(false);
+      setAlarmTitle("");
+      setAlarmBody("");
+      setAlarmWhen("");
+      onRefresh();
+    } catch (er) {
+      notify(friendlyError(er), "err");
+    } finally {
+      setSendingAlarm(false);
+    }
+  };
+
   const copyInviteMessage = () => {
     if (!activeCircle) return;
     const origin = typeof window !== "undefined" ? window.location.origin : "https://sparc-circle.vercel.app";
-    const codePart = activeCircle.inviteCode ? ` (আমন্ত্রণ কোড: ${activeCircle.inviteCode})` : "";
-    const text = `📚 SPARC Study Circle-এ আমাদের "${activeCircle.name}" সার্কেলে "${activeCircle.bookTitle}" বইটি একসাথে পড়ার আমন্ত্রণ!${codePart}\nওয়েব অ্যাপ লিংক: ${origin}`;
+    const codePart = activeCircle.inviteCode ? ` (Invite Code: ${activeCircle.inviteCode})` : "";
+    const text = `📚 Join our SPARC Study Batch "${activeCircle.name}" reading "${activeCircle.bookTitle}" together!${codePart}\nApp Link: ${origin}`;
     navigator.clipboard?.writeText(text);
-    notify("📋 সার্কেলের আমন্ত্রণ বার্তা ও ওয়েব লিংক কপি হয়েছে!", "ok");
+    notify(isBn ? "📋 ব্যাচের আমন্ত্রণ বার্তা ও লিংক কপি হয়েছে!" : "📋 Batch invite message & link copied!", "ok");
   };
 
   const voteLead = async (candidateId: string) => {
@@ -304,7 +401,7 @@ export default function WebCircleHub({
         p_candidate_id: candidateId,
       });
       if (error) throw error;
-      notify("⭐ সার্কেল লিড ভোট সংরক্ষিত হয়েছে!", "ok");
+      notify(isBn ? "⭐ ব্যাচ লিড ভোট সংরক্ষিত হয়েছে!" : "⭐ Batch Lead vote saved!", "ok");
       onRefresh();
     } catch (er) {
       notify(friendlyError(er), "err");
@@ -329,7 +426,7 @@ export default function WebCircleHub({
         p_secondary_user_id: secondaryUserId ?? null,
       });
       if (error) throw error;
-      notify("🎭 সদস্যের সার্কেল রোল আপডেট হয়েছে!", "ok");
+      notify(isBn ? "🎭 সদস্যের ব্যাচ রোল আপডেট হয়েছে!" : "🎭 Member batch role updated!", "ok");
       onRefresh();
     } catch (er) {
       notify(friendlyError(er), "err");
@@ -347,7 +444,7 @@ export default function WebCircleHub({
         p_force_unlock: true,
       });
       if (error) throw error;
-      notify("🔓 পরবর্তী অধ্যায় পুরো সার্কেলের জন্য আনলক করা হয়েছে!", "ok");
+      notify(isBn ? "🔓 পরবর্তী অধ্যায় পুরো ব্যাচের জন্য আনলক করা হয়েছে!" : "🔓 Next chapter unlocked for the whole batch!", "ok");
       onRefresh();
     } catch (er) {
       notify(friendlyError(er), "err");
@@ -356,9 +453,11 @@ export default function WebCircleHub({
     }
   };
 
-  const sendFriendlyPoke = async (receiverId: string) => {
+  const sendFriendlyPoke = async (receiverId: string, customMessage?: string) => {
     if (!activeCircle) return;
-    const preset = POKE_PRESETS[Math.floor(Math.random() * POKE_PRESETS.length)];
+    const preset =
+      (customMessage ?? "").trim() ||
+      POKE_PRESETS[Math.floor(Math.random() * POKE_PRESETS.length)];
     setBusyAction(`poke-${receiverId}`);
     try {
       const { error } = await server().rpc("send_poke", {
@@ -368,7 +467,9 @@ export default function WebCircleHub({
         p_preset_message: preset,
       });
       if (error) throw error;
-      notify("👋 সহপাঠীকে বন্ধুসুলভ রিমাইন্ডার (Poke) পাঠানো হয়েছে!", "ok");
+      notify(isBn ? "👋 সহপাঠীকে Poke পাঠানো হয়েছে!" : "👋 Friendly Poke sent to batch peer!", "ok");
+      setPokeModalTarget(null);
+      setCustomPokeMsg("");
       onRefresh();
     } catch (er) {
       notify(friendlyError(er), "err");
@@ -482,15 +583,21 @@ export default function WebCircleHub({
 
         <div className="flex flex-wrap items-center gap-2">
           <Btn variant="ghost" onClick={() => setShowJoinModal(true)}>
-            {isBn ? "যোগ দিন" : "Join"}
+            {isBn ? "ব্যাচে যোগ দিন" : "Join Batch"}
           </Btn>
           <Btn variant="soft" onClick={() => setShowCreateModal(true)}>
-            <Plus className="w-4 h-4" /> {isBn ? "নতুন সার্কেল" : "New Circle"}
+            <Plus className="w-4 h-4" /> {isBn ? "নতুন ব্যাচ (Starter)" : "Start Batch"}
           </Btn>
           {activeCircle && (canManageRoles || isAdminOrMentor) && (
-            <Btn variant="ghost" onClick={() => setManageOpen(true)}>
-              <Settings className="w-4 h-4" /> {isBn ? "ম্যানেজ" : "Manage"}
-            </Btn>
+            <>
+              <Btn variant="ghost" onClick={() => setShowAlarmModal(true)}>
+                <BellRing className="w-4 h-4 text-gold" />
+                {isBn ? "পুশ অ্যালার্ম" : "Push Alarm"}
+              </Btn>
+              <Btn variant="ghost" onClick={() => setManageOpen(true)}>
+                <Settings className="w-4 h-4" /> {isBn ? "ম্যানেজ" : "Manage"}
+              </Btn>
+            </>
           )}
         </div>
       </div>
@@ -499,34 +606,77 @@ export default function WebCircleHub({
         <SectionCard>
           <Empty>
             {isBn
-              ? "এখনো কোনো স্টাডি সার্কেল তৈরি হয়নি। উপরের বাটন থেকে প্রথম সার্কেলটি খুলুন!"
-              : "No study circles yet. Create your first circle using the button above!"}
+              ? "এখনো কোনো স্টাডি ব্যাচ তৈরি হয়নি। উপরের বাটন থেকে প্রথম স্টাডি ব্যাচটি শুরু করুন!"
+              : "No study batches yet. Start your first study batch using the button above!"}
           </Empty>
         </SectionCard>
       ) : (
         <>
-          {/* Single Slim 80% Cohort Gate Card */}
+          {/* Unread Incoming Peer Poke Banner right at top of Batch Hub */}
+          {myIncomingPokes.some((p) => !p.quickReply) && (
+            <div className="p-3.5 rounded-card bg-gold-soft/70 border border-gold/35 space-y-2">
+              {myIncomingPokes
+                .filter((p) => !p.quickReply)
+                .slice(0, 2)
+                .map((pk) => (
+                  <div key={pk.id} className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <p className="font-semibold text-ink">
+                      👋 {pk.senderName} {isBn ? "আপনাকে Poke করেছেন:" : "poked you:"}{" "}
+                      <span className="font-normal">“{pk.presetMessage}”</span>
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {[
+                        isBn ? "পড়ছি 📖" : "Reading now 📖",
+                        isBn ? "আজই শেষ করছি 🔥" : "Finishing today 🔥",
+                        isBn ? "লাইভে দেখা হবে 🙌" : "See you live 🙌",
+                      ].map((rep) => (
+                        <button
+                          key={rep}
+                          type="button"
+                          disabled={busyAction === `reply-${pk.id}`}
+                          onClick={() => replyPoke(pk.id, rep)}
+                          className="px-2.5 py-1 rounded-full bg-surface border border-line text-ink text-[11px] font-semibold hover:bg-surface-2 cursor-pointer"
+                        >
+                          {rep}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+            </div>
+          )}
+
+          {/* Single Slim 80% Batch Gate Card with Real Book Cover Thumbnail */}
           <SectionCard>
-            <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
-              <div>
-                <h2 className="text-sm font-semibold text-ink">
-                  {isBn ? "অধ্যায়" : "Chapter"} {cohortGate.currentGroupChapter} —{" "}
-                  {isBn ? "সার্কেল অগ্রগতি" : "Circle Progress"} {cohortGate.percent}%
-                </h2>
-                <p className="text-xs text-muted mt-0.5">
-                  {cohortGate.gateMet
-                    ? isBn
-                      ? "লক্ষ্য পূর্ণ — পরবর্তী অধ্যায় সবার জন্য উন্মুক্ত"
-                      : "Goal met — next chapter is unlocked for everyone"
-                    : isBn
-                    ? `পরের অধ্যায় খুলবে ৮০% হলে (${cohortGate.completedMembers}/${cohortGate.totalMembers} জন সম্পন্ন)`
-                    : `Next chapter unlocks at 80% (${cohortGate.completedMembers}/${cohortGate.totalMembers} completed)`}
-                </p>
+            <div className="flex flex-wrap items-center justify-between gap-3 mb-2.5">
+              <div className="flex items-center gap-3 min-w-0">
+                {activeBook && (
+                  <img
+                    src={activeBook.coverUrl}
+                    alt={activeBook.title}
+                    className="w-12 h-16 rounded-lg object-cover border border-line shadow-2xs shrink-0"
+                  />
+                )}
+                <div className="min-w-0">
+                  <h2 className="text-sm font-semibold text-ink">
+                    {isBn ? "অধ্যায়" : "Chapter"} {cohortGate.currentGroupChapter} —{" "}
+                    {isBn ? "ব্যাচ অগ্রগতি" : "Batch Progress"} {cohortGate.percent}%
+                  </h2>
+                  <p className="text-xs text-muted mt-0.5">
+                    {cohortGate.gateMet
+                      ? isBn
+                        ? "লক্ষ্য পূর্ণ — পরবর্তী অধ্যায় সবার জন্য উন্মুক্ত"
+                        : "Goal met — next chapter is unlocked for everyone"
+                      : isBn
+                      ? `পরের অধ্যায় খুলবে ৮০% হলে (${cohortGate.completedMembers}/${cohortGate.totalMembers} জন সম্পন্ন)`
+                      : `Next chapter unlocks at 80% (${cohortGate.completedMembers}/${cohortGate.totalMembers} completed)`}
+                  </p>
+                </div>
               </div>
               <div className="flex items-center gap-2">
                 {!activeCircle.memberIds.includes(myUid) && (
                   <Btn onClick={() => handleJoinCircle(activeCircle.id)} busy={joining}>
-                    {isBn ? "সার্কেলে যোগ দিন" : "Join Circle"}
+                    {isBn ? "ব্যাচে যোগ দিন" : "Join Batch"}
                   </Btn>
                 )}
                 <Pill tone={cohortGate.gateMet ? "emerald" : "amber"}>
@@ -674,14 +824,19 @@ export default function WebCircleHub({
                     const isLead = activeCircle.circleLeadId === uid;
                     const isCircleMentor = activeCircle.supervisorId === uid;
                     const isPresenter = activeSession?.presenterUserId === uid;
+                    const isStarter = activeCircle.createdBy === uid;
                     const primaryRoleBadge = isCircleMentor
                       ? isBn
                         ? "মেন্টর"
                         : "Mentor"
                       : isLead
                       ? isBn
-                        ? "লিড"
-                        : "Lead"
+                        ? "ব্যাচ লিড"
+                        : "Batch Lead"
+                      : isStarter
+                      ? isBn
+                        ? "🚀 স্টার্টার"
+                        : "🚀 Starter"
                       : isPresenter
                       ? isBn
                         ? "উপস্থাপক"
@@ -708,6 +863,9 @@ export default function WebCircleHub({
                                 {primaryRoleBadge}
                               </Pill>
                             )}
+                            {isStarter && (isCircleMentor || isLead) && (
+                              <Pill tone="slate">{isBn ? "🚀 স্টার্টার" : "🚀 Starter"}</Pill>
+                            )}
                             <Pill tone={practiceDone ? "emerald" : "slate"}>
                               {practiceDone ? (isBn ? "সম্পন্ন" : "Done") : mStage}
                             </Pill>
@@ -722,7 +880,7 @@ export default function WebCircleHub({
                             type="button"
                             disabled={busyAction === `lead-${uid}`}
                             onClick={() => voteLead(uid)}
-                            title={isBn ? "সার্কেল লিড ভোট" : "Vote Circle Lead"}
+                            title={isBn ? "ব্যাচ লিড ভোট" : "Vote Batch Lead"}
                             className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium border cursor-pointer ${
                               myVoted
                                 ? "bg-gold-soft border-gold/40 text-gold"
@@ -731,14 +889,19 @@ export default function WebCircleHub({
                           >
                             <Star className="w-3 h-3" /> {voteCount}
                           </button>
-                          {uid !== myUid && !practiceDone && (
+                          {uid !== myUid && (
                             <button
                               type="button"
                               disabled={busyAction === `poke-${uid}`}
-                              onClick={() => sendFriendlyPoke(uid)}
-                              className="px-2.5 py-1 rounded-full text-xs font-medium bg-brand-soft text-brand hover:opacity-90 cursor-pointer"
+                              onClick={() =>
+                                setPokeModalTarget({
+                                  uid,
+                                  name: prof?.name ?? (isBn ? "সহপাঠী" : "Batch Peer"),
+                                })
+                              }
+                              className="px-2.5 py-1 rounded-full text-xs font-semibold bg-brand-soft text-brand hover:opacity-90 cursor-pointer"
                             >
-                              {isBn ? "রিমাইন্ড" : "Poke"}
+                              👉 {isBn ? "Poke" : "Poke"}
                             </button>
                           )}
                         </div>
@@ -927,17 +1090,17 @@ export default function WebCircleHub({
           <Drawer
             open={manageOpen}
             onClose={() => setManageOpen(false)}
-            title={isBn ? `সার্কেল ম্যানেজ — ${activeCircle.name}` : `Manage Circle — ${activeCircle.name}`}
+            title={isBn ? `ব্যাচ ম্যানেজ — ${activeCircle.name}` : `Manage Batch — ${activeCircle.name}`}
             subtitle={
               isBn
-                ? "রোল নির্ধারণ, ৮০% গেট ওভাররাইড ও অধ্যায়ের ধাপ"
-                : "Assign roles, cohort gate override & chapter stages"
+                ? "রোল নির্ধারণ, ৮০% ব্যাচ গেট ওভাররাইড ও অধ্যায়ের ধাপ"
+                : "Assign roles, batch gate override & chapter stages"
             }
           >
             <div className="space-y-5">
               {/* Gate Override */}
               <SectionCard
-                title={isBn ? "৮০% কোহর্ট গেট" : "80% Cohort Gate"}
+                title={isBn ? "৮০% ব্যাচ গেট" : "80% Batch Gate"}
                 subtitle={`${cohortGate.completedMembers}/${cohortGate.totalMembers} (${cohortGate.percent}%)`}
                 right={
                   !cohortGate.gateMet && (
@@ -1082,7 +1245,9 @@ export default function WebCircleHub({
             className="bg-white rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl border border-slate-200"
           >
             <div className="flex justify-between items-center">
-              <h3 className="text-base font-bold text-slate-900">🧭 নতুন স্টাডি সার্কেল তৈরি করুন</h3>
+              <h3 className="text-base font-bold text-slate-900">
+                🧭 {isBn ? "নতুন স্টাডি ব্যাচ তৈরি করুন" : "Start a New Study Batch"}
+              </h3>
               <button
                 type="button"
                 onClick={() => setShowCreateModal(false)}
@@ -1093,12 +1258,18 @@ export default function WebCircleHub({
             </div>
 
             <div className="space-y-1">
-              <label className="text-xs font-semibold text-slate-700">সার্কেলের নাম</label>
+              <label className="text-xs font-semibold text-slate-700">
+                {isBn ? "স্টাডি ব্যাচের নাম" : "Study Batch Name"}
+              </label>
               <input
                 required
                 value={newName}
                 onChange={(e) => setNewName(e.target.value)}
-                placeholder="যেমন: ঢাবি সমাজবিজ্ঞান পাঠচক্র — কোহর্ট ২"
+                placeholder={
+                  isBn
+                    ? "যেমন: ঢাবি সমাজবিজ্ঞান পাঠচক্র — ব্যাচ ২"
+                    : "e.g. DU Sociology Reading Circle — Batch 2"
+                }
                 className={inputCls}
               />
             </div>
@@ -1142,7 +1313,7 @@ export default function WebCircleHub({
                 checked={newPrivate}
                 onChange={(e) => setNewPrivate(e.target.checked)}
               />
-              প্রাইভেট সার্কেল (আমন্ত্রণ কোড লাগবে)
+              প্রাইভেট ব্যাচ (আমন্ত্রণ কোড লাগবে)
             </label>
 
             {newPrivate && (
@@ -1157,22 +1328,24 @@ export default function WebCircleHub({
 
             <div className="flex justify-end gap-2 pt-2">
               <Btn variant="ghost" onClick={() => setShowCreateModal(false)}>
-                বাতিল
+                {isBn ? "বাতিল" : "Cancel"}
               </Btn>
               <Btn type="submit" busy={creating}>
-                সার্কেল তৈরি করুন
+                {isBn ? "ব্যাচ শুরু করুন (Starter)" : "Start Study Batch"}
               </Btn>
             </div>
           </form>
         </div>
       )}
 
-      {/* Join Circle Modal */}
+      {/* Join Batch Modal */}
       {showJoinModal && (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl border border-slate-200">
             <div className="flex justify-between items-center">
-              <h3 className="text-base font-bold text-slate-900">🔑 স্টাডি সার্কেলে যোগ দিন</h3>
+              <h3 className="text-base font-bold text-slate-900">
+                🔑 {isBn ? "স্টাডি ব্যাচে যোগ দিন" : "Join a Study Batch"}
+              </h3>
               <button
                 type="button"
                 onClick={() => setShowJoinModal(false)}
@@ -1182,14 +1355,23 @@ export default function WebCircleHub({
               </button>
             </div>
 
+            <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2 text-xs text-emerald-900">
+              🎁{" "}
+              {isBn
+                ? "আপনার ১ম বইয়ের স্টাডি ব্যাচে সম্পূর্ণ ফ্রি অ্যাক্সেস পাবেন! অতিরিক্ত বইয়ের ব্যাচে ওয়ালেট থেকে সহজেই আনলক করা যাবে।"
+                : "Your 1st Book Study Batch is 100% FREE! Additional book study batches can be unlocked directly via your wallet."}
+            </div>
+
             <div className="space-y-1">
-              <label className="text-xs font-semibold text-slate-700">সার্কেল নির্বাচন করুন</label>
+              <label className="text-xs font-semibold text-slate-700">
+                {isBn ? "ব্যাচ নির্বাচন করুন" : "Select Study Batch"}
+              </label>
               <select
                 value={joinCircleId}
                 onChange={(e) => setJoinCircleId(e.target.value)}
                 className={inputCls}
               >
-                <option value="">-- সার্কেল বেছে নিন --</option>
+                <option value="">{isBn ? "-- ব্যাচ বেছে নিন --" : "-- Choose a Study Batch --"}</option>
                 {circles.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.isPrivate ? "🔒 " : "🌐 "}
@@ -1200,25 +1382,254 @@ export default function WebCircleHub({
             </div>
 
             <div className="space-y-1">
-              <label className="text-xs font-semibold text-slate-700">আমন্ত্রণ কোড (প্রাইভেট সার্কেল হলে)</label>
+              <label className="text-xs font-semibold text-slate-700">
+                {isBn ? "আমন্ত্রণ কোড (প্রাইভেট ব্যাচ হলে)" : "Invite Code (for private batch)"}
+              </label>
               <input
                 value={joinCode}
                 onChange={(e) => setJoinCode(e.target.value)}
-                placeholder="কোড থাকলে লিখুন"
+                placeholder={isBn ? "কোড থাকলে লিখুন" : "Optional invite code"}
                 className={inputCls}
               />
             </div>
 
             <div className="flex justify-end gap-2 pt-2">
               <Btn variant="ghost" onClick={() => setShowJoinModal(false)}>
-                বাতিল
+                {isBn ? "বাতিল" : "Cancel"}
               </Btn>
               <Btn
                 disabled={!joinCircleId}
                 busy={joining}
                 onClick={() => handleJoinCircle(joinCircleId, joinCode)}
               >
-                যোগ দিন
+                {isBn ? "যোগ দিন" : "Join Batch"}
+              </Btn>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Peer-to-Peer Study Poke Modal */}
+      {pokeModalTarget && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-surface rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl border border-line">
+            <div className="flex justify-between items-center">
+              <h3 className="text-base font-bold text-ink">
+                👉 {isBn ? `${pokeModalTarget.name}-কে Poke পাঠান` : `Poke ${pokeModalTarget.name}`}
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  setPokeModalTarget(null);
+                  setCustomPokeMsg("");
+                }}
+                className="text-muted hover:text-ink font-bold cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+            <p className="text-xs text-muted">
+              {isBn
+                ? "ব্যাচের যেকোনো সহপাঠীকে পড়ার উৎসাহ বা লাইভ সেশনের রিমাইন্ডার হিসেবে বন্ধুসুলভ Poke পাঠান:"
+                : "Send a quick study nudge or live session reminder to your batch peer:"}
+            </p>
+            <div className="space-y-2">
+              {POKE_PRESETS.map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  disabled={busyAction === `poke-${pokeModalTarget.uid}`}
+                  onClick={() => sendFriendlyPoke(pokeModalTarget.uid, preset)}
+                  className="w-full text-left px-3 py-2.5 rounded-xl border border-line bg-surface-2 hover:border-brand/50 hover:bg-brand-soft/40 text-xs font-medium text-ink transition cursor-pointer"
+                >
+                  {preset}
+                </button>
+              ))}
+            </div>
+            <div className="space-y-2 pt-1 border-t border-line">
+              <label className="text-xs font-semibold text-muted">
+                {isBn ? "অথবা নিজের বার্তা লিখুন" : "Or write a custom poke message"}
+              </label>
+              <div className="flex gap-2">
+                <input
+                  value={customPokeMsg}
+                  onChange={(e) => setCustomPokeMsg(e.target.value)}
+                  placeholder={isBn ? "যেমন: অধ্যায় ৩ এর নোট শেয়ার করবেন?" : "e.g. Ready for Ch 3 quiz tonight?"}
+                  className={inputCls}
+                />
+                <Btn
+                  disabled={!customPokeMsg.trim()}
+                  busy={busyAction === `poke-${pokeModalTarget.uid}`}
+                  onClick={() => sendFriendlyPoke(pokeModalTarget.uid, customPokeMsg)}
+                >
+                  {isBn ? "পাঠান" : "Send"}
+                </Btn>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Facilitator / Mentor Push Notification & Ringing Push Alarm Modal */}
+      {showAlarmModal && activeCircle && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSendFacilitatorAlarm}
+            className="bg-surface rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl border border-line"
+          >
+            <div className="flex justify-between items-center">
+              <h3 className="text-base font-bold text-ink flex items-center gap-2">
+                <BellRing className="w-4 h-4 text-gold" />
+                {isBn ? "ফ্যাসিলিটেটর পুশ নোটিফিকেশন ও অ্যালার্ম" : "Facilitator Push Notification & Alarm"}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowAlarmModal(false)}
+                className="text-muted hover:text-ink font-bold cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            <SegmentedPills
+              value={alarmMode}
+              onChange={setAlarmMode}
+              options={[
+                { key: "alarm", label: isBn ? "⏰ রিংগিং পুশ অ্যালার্ম" : "⏰ Ringing Push Alarm" },
+                { key: "push", label: isBn ? "🔔 সাধারণ পুশ নোটিফিকেশন" : "🔔 Standard Push" },
+              ]}
+            />
+
+            <p className="text-xs text-muted">
+              {alarmMode === "alarm"
+                ? isBn
+                  ? `ব্যাচ "${activeCircle.name}"-এর সকল সদস্যের ফোনে ও ওয়েবে উচ্চ-গুরুত্বের অ্যালার্ম রিং ও পপ-আপ ব্যানার বাজবে।`
+                  : `Triggers a high-priority ringing study alarm & banner on all "${activeCircle.name}" batch members' devices.`
+                : isBn
+                ? `ব্যাচ "${activeCircle.name}"-এর সকল সদস্যের কাছে তাৎক্ষণিক পুশ নোটিফিকেশন যাবে।`
+                : `Sends an instant push notification to all members of "${activeCircle.name}".`}
+            </p>
+
+            <div className="space-y-1">
+              <label className="text-xs font-semibold text-ink">
+                {isBn ? "শিরোনাম (ঐচ্ছিক)" : "Title (optional)"}
+              </label>
+              <input
+                value={alarmTitle}
+                onChange={(e) => setAlarmTitle(e.target.value)}
+                placeholder={
+                  alarmMode === "alarm"
+                    ? `⏰ ${activeCircle.name} — Live Study Alarm`
+                    : `🔔 ${activeCircle.name} — Batch Update`
+                }
+                className={inputCls}
+              />
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-xs font-semibold text-ink">
+                {isBn ? "বার্তা" : "Alert Message"}
+              </label>
+              <textarea
+                required
+                rows={3}
+                value={alarmBody}
+                onChange={(e) => setAlarmBody(e.target.value)}
+                placeholder={
+                  isBn
+                    ? "যেমন: রাত ৯টায় অধ্যায় ৩-এর লাইভ সেশন শুরু হচ্ছে! সবাই জয়েন করুন।"
+                    : "e.g. Chapter 3 Live Session starts in 10 minutes! Tap to join now."
+                }
+                className={inputCls}
+              />
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-xs font-semibold text-ink">
+                {isBn ? "সময় নির্ধারণ (ফাঁকা রাখলে এখনই বাজবে)" : "Schedule Time (leave empty to ring immediately)"}
+              </label>
+              <input
+                type="datetime-local"
+                value={alarmWhen}
+                onChange={(e) => setAlarmWhen(e.target.value)}
+                className={inputCls}
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <Btn variant="ghost" onClick={() => setShowAlarmModal(false)}>
+                {isBn ? "বাতিল" : "Cancel"}
+              </Btn>
+              <Btn type="submit" busy={sendingAlarm}>
+                {alarmMode === "alarm"
+                  ? isBn
+                    ? "⏰ পুশ অ্যালার্ম পাঠান"
+                    : "⏰ Send Push Alarm"
+                  : isBn
+                  ? "🔔 নোটিফিকেশন পাঠান"
+                  : "🔔 Send Push"}
+              </Btn>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* 2nd+ Book Study Batch Unlock Modal (1st Book Batch Free Policy) */}
+      {unlockPrompt && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-surface rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl border border-line">
+            <div className="flex justify-between items-center">
+              <h3 className="text-base font-bold text-ink">
+                📚 {isBn ? "নতুন বইয়ের স্টাডি ব্যাচ আনলক" : "Unlock Additional Book Study Batch"}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setUnlockPrompt(null)}
+                className="text-muted hover:text-ink font-bold cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+            <p className="text-sm text-ink leading-relaxed">{unlockPrompt.message}</p>
+            <div className="rounded-xl bg-surface-2 border border-line p-3 flex items-center justify-between text-xs">
+              <div>
+                <p className="text-muted">{isBn ? "ব্যাচ অ্যাক্সেস ফি" : "Batch Access Fee"}</p>
+                <p className="text-base font-bold text-ink">৳{unlockPrompt.feeBdt.toFixed(0)}</p>
+              </div>
+              <div className="text-right">
+                <p className="text-muted">{isBn ? "আপনার ওয়ালেট ব্যালেন্স" : "Your Wallet Balance"}</p>
+                <p
+                  className={`text-base font-bold ${
+                    unlockPrompt.balanceBdt >= unlockPrompt.feeBdt ? "text-brand" : "text-danger"
+                  }`}
+                >
+                  ৳{unlockPrompt.balanceBdt.toFixed(0)}
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap justify-end gap-2 pt-2">
+              <Btn variant="ghost" onClick={() => setUnlockPrompt(null)}>
+                {isBn ? "পরে" : "Later"}
+              </Btn>
+              {unlockPrompt.balanceBdt < unlockPrompt.feeBdt && onOpenWallet && (
+                <Btn
+                  variant="soft"
+                  onClick={() => {
+                    setUnlockPrompt(null);
+                    onOpenWallet();
+                  }}
+                >
+                  💳 {isBn ? "ওয়ালেট টপ-আপ" : "Top Up Wallet"}
+                </Btn>
+              )}
+              <Btn
+                disabled={unlockPrompt.balanceBdt < unlockPrompt.feeBdt}
+                busy={joining}
+                onClick={() =>
+                  handleJoinCircle(unlockPrompt.circleId, unlockPrompt.code, true)
+                }
+              >
+                🔓 {isBn ? `৳${unlockPrompt.feeBdt.toFixed(0)} দিয়ে ব্যাচ আনলক করুন` : `Unlock Batch (৳${unlockPrompt.feeBdt.toFixed(0)})`}
               </Btn>
             </div>
           </div>

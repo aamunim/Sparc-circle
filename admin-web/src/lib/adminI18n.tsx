@@ -1,0 +1,349 @@
+"use client";
+
+import React, { createContext, useContext, useEffect, useRef } from "react";
+import type { AppLang } from "@/lib/webappData";
+
+export const AdminLangContext = createContext<AppLang>("en");
+
+export function useAdminLang(): AppLang {
+  return useContext(AdminLangContext);
+}
+
+export function tx(lang: AppLang | undefined, bn: string, en: string): string {
+  return lang === "bn" ? bn : en;
+}
+
+const BN_DIGITS: Record<string, string> = {
+  "০": "0",
+  "১": "1",
+  "২": "2",
+  "৩": "3",
+  "৪": "4",
+  "৫": "5",
+  "৬": "6",
+  "৭": "7",
+  "৮": "8",
+  "৯": "9",
+};
+
+function bnDigitsToEn(input: string): string {
+  return input.replace(/[০-৯]/g, (d) => BN_DIGITS[d] ?? d);
+}
+
+// Comprehensive longest-first phrase map covering all 8 Admin Portal tabs & modals
+const PHRASE_MAP: [string, string][] = [
+  ["📊 লাইভ সারসংক্ষেপ", "📊 Live Overview"],
+  ["সক্রিয় সার্কেল", "Active Batches"],
+  ["আমার সার্কেল (মেন্টর)", "My Batches (Mentor)"],
+  ["মূল্যায়নের অপেক্ষায়", "Awaiting Evaluation"],
+  ["Needs Support (≥৩ রেড ফ্ল্যাগ)", "Needs Support (≥3 Red Flags)"],
+  ["পেন্ডিং TrxID", "Pending TrxID"],
+  ["পেন্ডিং বই অর্ডার", "Pending Book Orders"],
+  ["মোট ইউজার", "Total Users"],
+  ["🏆 শীর্ষ গবেষক (পয়েন্ট অনুযায়ী)", "🏆 Top Researchers (by Points)"],
+  ["🏛️ বিশ্ববিদ্যালয় ও বিভাগভিত্তিক র‍্যাংকিং", "🏛️ University & Department Ranking"],
+  ["এখনো কোনো ডেটা নেই।", "No data available yet."],
+  ["এখনো কোনো ক্যাম্পাস ডেটা নেই।", "No campus ranking data yet."],
+  ["সাধারণ বিভাগ", "General Department"],
+  ["জন গবেষক জমা দিয়েছেন", "Researchers Submitted"],
+  ["জন গবেষক জমা দিয়েছেন", "Researchers Submitted"],
+  ["জন গবেষক", "Researchers"],
+  ["পয়েন্ট", "pts"],
+  ["পয়েন্ট", "pts"],
+  ["গঠনাধীন:", "Forming:"],
+  ["গঠনাধীন", "Forming"],
+  ["মেন্টর মূল্যায়ন কিউ", "Mentor Evaluation Queue"],
+  ["মেন্টর মূল্যায়ন কিউ", "Mentor Evaluation Queue"],
+  ["এই তালিকায় এখন কোনো জমা নেই।", "No submissions in this queue right now."],
+  ["উন্মুক্ত প্রশ্নের উত্তর পাওয়া যায়নি (বা এখনো জমা হয়নি)।", "No open-ended answers found (or not yet submitted)."],
+  ["✓ মূল্যায়ন সার্ভারে সংরক্ষণ করুন", "✓ Save Evaluation to Server"],
+  ["🤝 Peer Buddy যুক্ত করুন", "🤝 Assign Peer Buddy"],
+  ["🔓 পরবর্তী অধ্যায় আনলক", "🔓 Unlock Next Chapter"],
+  ["🔓 মেন্টর ওভাররাইড / অধ্যায় আনলক", "🔓 Mentor Override / Unlock Chapter"],
+  ["⏳ ডেডলাইন বাড়ান", "⏳ Extend Deadline"],
+  ["অতি-আত্মবিশ্বাসী", "Over-confident"],
+  ["কম-আত্মবিশ্বাসী", "Under-confident"],
+  ["👥 স্টাডি সার্কেল", "👥 Study Batches"],
+  ["(আমি মেন্টর)", "(Assigned to Me)"],
+  ["সার্কেল বা বই খুঁজুন…", "Search batch or book…"],
+  ["কোনো সার্কেল পাওয়া যায়নি।", "No study batches found."],
+  ["🚀 উদ্যোক্তা:", "🚀 Starter:"],
+  ["🚀 স্টার্টার:", "🚀 Starter:"],
+  ["উদ্যোক্তা", "Starter"],
+  ["স্টার্টার", "Starter"],
+  ["কোহর্ট জমাদান:", "Batch Submissions:"],
+  ["কোহর্ট", "Batch"],
+  ["ব্যাচ", "Batch"],
+  ["🎓 মেন্টর নিয়োগ", "🎓 Assign Mentor"],
+  ["🎓 মেন্টর:", "🎓 Mentor:"],
+  ["⭐ সার্কেল লিড:", "⭐ Batch Lead:"],
+  ["⭐ সার্কেল লিড", "⭐ Batch Lead"],
+  ["🎤 উপস্থাপক:", "🎤 Presenter:"],
+  ["🎤 উপস্থাপক", "🎤 Presenter"],
+  ["🧑‍🤝‍🧑 ইউজার, রোল ও পাসওয়ার্ড রিসেট ম্যানেজার", "🧑‍🤝‍🧑 Users, Roles & Password Reset Manager"],
+  ["📖 গবেষক (Researcher) • ⭐ সার্কেল লিড • 🎓 মেন্টর • 🤝 SPARC প্রতিনিধি • 🛡️ অ্যাডমিন", "📖 Researcher • ⭐ Batch Lead • 🎓 Mentor • 🤝 SPARC Rep • 🛡️ Admin"],
+  ["কোনো ইউজার পাওয়া যায়নি।", "No users found."],
+  ["ইউজার খুঁজুন", "Search users"],
+  ["① বই ও সব অধ্যায় তালিকা", "① Books & Chapters Catalog"],
+  ["② 📊 মাস্টার এক্সেল (.xlsx) ইম্পোর্ট", "② 📊 Master Excel (.xlsx) Import"],
+  ["③ + নতুন বই ও একসাথে বহু-অধ্যায় প্রকাশ (শুধু অ্যাডমিন)", "③ + Publish New Book & Multi-Chapter (Admin)"],
+  ["④ 🎧 অধ্যায় আপলোডার (অধ্যায় ১..N) ও অডিও সিঙ্ক", "④ 🎧 Chapter Uploader (Ch 1..N) & Audio Sync"],
+  ["⑤ ❓ কুইজ মোড, পাবলিশ ও প্রশ্ন ইমপোর্ট", "⑤ ❓ Quiz Mode, Publish & Question Import"],
+  ["📘 ৫-ট্যাব স্টুডিও গাইড", "📘 5-Tab Studio Guide"],
+  ["📘 লাইব্রেরি স্টুডিওর ৫টি ট্যাব ও গবেষক ভিউ গাইডলাইন", "📘 Library Studio 5-Tab & Researcher View Guide"],
+  ["৭-শিট মাস্টার এক্সেল ইম্পোর্টার (.xlsx)", "7-Sheet Master Excel Importer (.xlsx)"],
+  ["এক ফাইলেই পুরো বই, সব অধ্যায়, রিডিং ম্যাট্রিক্স, কুইজ ও প্র্যাকটিক্যাল টাস্ক আপলোড করুন", "Upload the entire book, all chapters, reading matrix, quizzes & practical tasks in one file"],
+  ["অফিসিয়াল .xlsx টেমপ্লেট ডাউনলোড", "Download Official .xlsx Template"],
+  ["এখানে ক্লিক করে .xlsx মাস্টার শিট নির্বাচন করুন", "Click here to select .xlsx master workbook"],
+  ["৭টি শিটসহ SPARC_Book_Upload_Template.xlsx ফরম্যাট সাপোর্ট করে", "Supports 7-sheet SPARC_Book_Upload_Template.xlsx format"],
+  ["ইমপোর্ট মোড নির্বাচন করুন", "Select Import Mode"],
+  ["➕ নতুন বই হিসেবে প্রকাশ", "➕ Publish as New Book"],
+  ["🔄 বিদ্যমান বই আপডেট (Upsert)", "🔄 Update Existing Book (Upsert)"],
+  ["কোন বইটি আপডেট করবেন?", "Which book to update?"],
+  ["☁️ নতুন বই ও বহু-অধ্যায় প্রকাশ ফর্ম (অধ্যায় ১, ২, ৩... একসাথে বা ধাপে ধাপে)", "☁️ New Book & Multi-Chapter Publisher (Chapters 1, 2, 3... together or step-by-step)"],
+  ["১. বইয়ের মূল তথ্য", "1. Core Book Metadata"],
+  ["হার্ডকপি মূল্য (৳)", "Hardcopy Price (BDT)"],
+  ["১ম অধ্যায় ফ্রি", "Chapter 1 Free"],
+  ["১ম অধ্যায় সবাইকে ফ্রি পড়তে দিন", "Allow everyone to read Chapter 1 for free"],
+  ["১ম অধ্যায় ফ্রি ট্রায়াল চালু রাখুন", "Keep Chapter 1 free trial enabled"],
+  ["কপিরাইট / ওপেন-অ্যাক্সেস অনুমতি নিশ্চিত করা হয়েছে *", "Copyright / Open-Access permission verified *"],
+  ["📄 সম্পূর্ণ বইয়ের একক PDF ফাইল (ঐচ্ছিক — যদি পুরো বই একটি PDF-এ থাকে):", "📄 Full-Book Single PDF (Optional — if the whole book is in one PDF):"],
+  ["অথবা ক্লাউড PDF লিংক দিন (https://...)", "Or paste cloud PDF URL (https://...)"],
+  ["একসাথে ১ম, ২য়, ৩য়... যেকোনো সংখ্যক অধ্যায়সহ নতুন বই যোগ করতে নিচের বাটনে ক্লিক করুন:", "Click below to add Chapter 1, 2, 3... together with this book:"],
+  ["“+ আরেকটি অধ্যায় যোগ করুন”", "“+ Add Another Chapter”"],
+  ["+ আরেকটি অধ্যায় যোগ করুন", "+ Add Another Chapter"],
+  ["অধ্যায় আপলোডার (অধ্যায় ১, ২, ৩...N) ও অডিও সিঙ্ক", "Chapter Uploader (Ch 1..N) & Audio Sync"],
+  ["কোন বইয়ে অধ্যায় যুক্ত/সম্পাদনা করবেন?", "Select Book to Add/Edit Chapters"],
+  ["অধ্যায় নির্বাচন করুন অথবা নতুন অধ্যায় যোগ করুন:", "Select Chapter or Add New Chapter:"],
+  ["অধ্যায়ের ধরন", "Chapter Length Type"],
+  ["কনটেন্ট মোড", "Content Mode"],
+  ["📝 সরাসরি টেক্সট (Read-Along)", "📝 Direct Text (Read-Along)"],
+  ["📝 সরাসরি টেক্সট", "📝 Direct Text"],
+  ["📄 শুধু PDF (অধ্যায় PDF)", "📄 PDF Only (Chapter PDF)"],
+  ["📄 শুধু PDF", "📄 PDF Only"],
+  ["📚 হাইব্রিড (টেক্সট + PDF)", "📚 Hybrid (Text + PDF)"],
+  ["📚 টেক্সট + PDF", "📚 Text + PDF"],
+  ["📂 .txt / .md ফাইল নিন", "📂 Load .txt / .md File"],
+  ["📂 .txt / .md লোড", "📂 Load .txt / .md"],
+  ["⏱️ .srt / .vtt ইমপোর্ট", "⏱️ Import .srt / .vtt"],
+  ["অটো টাইমলাইনে রিসেট", "Reset to Auto Timeline"],
+  ["এখানে অধ্যায়ের সম্পূর্ণ টেক্সট লিখুন বা পেস্ট করুন...", "Write or paste full chapter text here..."],
+  ["📌 অধ্যায়ের ফ্ল্যাশ নোট (প্রতি লাইনে ১টি মূল পয়েন্ট)", "📌 Chapter Flash Notes (1 key takeaway per line)"],
+  ["✍️ গবেষণা রাইটিং টাস্ক নির্দেশনা (Writing Prompt)", "✍️ Research Writing Task Prompt"],
+  ["✏️ কনটেন্ট / অডিও এডিট", "✏️ Edit Content / Audio"],
+  ["✏️ বইয়ের তথ্য সম্পাদনা", "✏️ Edit Book Details"],
+  ["📝 কুইজ যোগ", "📝 Add Quiz"],
+  ["কুইজ যোগ", "Add Quiz"],
+  ["কনটেন্ট এডিট", "Edit Content"],
+  ["অধ্যায় মুছুন", "Delete Chapter"],
+  ["📄 মূল বই PDF", "📄 Master Book PDF"],
+  ["অধ্যায় PDF ↗", "Chapter PDF ↗"],
+  ["📝 যেকোনো অধ্যায়ের (১, ২, ৩...N) কুইজ ও প্রশ্ন ইমপোর্টার", "📝 Chapter Quiz & Question Template Importer (Ch 1..N)"],
+  ["কোন অধ্যায়ে প্রশ্ন বসবে? (অধ্যায় নং)", "Target Chapter Number"],
+  ["ওই অধ্যায়ের পুরোনো প্রশ্ন থাকলে মুছে নতুন প্রশ্ন বসান", "Replace existing questions in this chapter"],
+  ["🤖 ১-ক্লিক AI প্রম্পট কপি", "🤖 1-Click Copy AI Prompt"],
+  ["এখানে অনুশীলনী টেমপ্লেট পেস্ট করুন...", "Paste exercise template here..."],
+  ["কুইজ মোড ও উত্তরপত্র পাবলিশ কনসোল (Exercise Studio 2.0)", "Quiz Release Mode & Live Answer Publish Console"],
+  ["কুইজ মোড, পাবলিশ ও প্রশ্ন ইমপোর্ট", "Quiz Mode, Publish & Question Import"],
+  ["🟢 উত্তরপত্র বর্তমানে উন্মুক্ত", "🟢 Answer Key Currently Released"],
+  ["🔒 উত্তরপত্র বর্তমানে লকড", "🔒 Answer Key Currently Locked"],
+  ["উত্তর পরে পাবলিশ হবে", "Delayed Answer Release (Exam Mode)"],
+  ["⏳ প্রকাশের নির্ধারিত সময় (ঐচ্ছিক):", "⏳ Scheduled Release Time (Optional):"],
+  ["MCQ অপশন শাফলিং", "Shuffle MCQ Options"],
+  ["🎮 গেমিফাইড আর্কেড সক্রিয়", "🎮 Gamified Arcade Enabled"],
+  ["💾 কুইজ মোড সংরক্ষণ করুন", "💾 Save Quiz Settings"],
+  ["এখনই সবার জন্য উত্তরপত্র ও ফলাফল পাবলিশ করুন (Publish Live)", "Publish Answer Key & Results Live for Everyone Now"],
+  ["💳 ওয়ালেট TrxID, বই অর্ডার, স্কলারশিপ কুপন ও মেন্টর সম্মানী", "💳 Wallet TrxIDs, Book Orders, Scholarship Vouchers & Mentor Honorarium"],
+  ["ওয়ালেট টপ-আপ ও ম্যানুয়াল TrxID যাচাই", "Wallet Top-Ups & Manual TrxID Verification"],
+  ["হার্ডকপি বই অর্ডার", "Hardcopy Book Orders"],
+  ["SPARC স্কলারশিপ ভাউচার", "SPARC Scholarship Vouchers"],
+  ["কোনো টপ-আপ রিকোয়েস্ট নেই।", "No pending top-up requests."],
+  ["কোনো বই অর্ডার নেই।", "No physical book orders yet."],
+  ["এখনো কোনো পেইড রিসার্চ সুপারভিশন চুক্তি হয়নি।", "No paid research supervision agreements yet."],
+  ["ওয়ালেট পরিশোধিত", "Wallet Paid"],
+  ["অনুমোদন", "Approve"],
+  ["বাতিল", "Reject"],
+  ["🏛️ ব্র্যান্ড, নোটিশ ব্যানার ও পেমেন্ট সেটিংস", "🏛️ Brand Identity, Notice Banner & Payment Settings"],
+  ["অ্যাপ শিরোনাম", "App Title"],
+  ["📢 ঘোষণা ব্যানার", "📢 Announcement Banner"],
+  ["অ্যাপে দেখান", "Show in App"],
+  ["অ্যাপে AI পরামর্শ চালু রাখুন", "Enable AI Writing Coach in App"],
+  ["💳 পেমেন্ট নম্বর, ফি ও গেটওয়ে মোড", "💳 Payment Numbers, Fees & Gateway Mode"],
+  ["অনলাইন পেমেন্ট গেটওয়ে (SSLCommerz / bKash PGW) চালু করুন", "Enable Online Payment Gateway (SSLCommerz / bKash PGW)"],
+  ["✓ সব পরিবর্তন সার্ভারে সংরক্ষণ করুন", "✓ Save All Changes to Server"],
+  ["🔑 API ও সিস্টেম ইন্টিগ্রেশন ভল্ট", "🔑 API & System Integrations Vault"],
+  ["১. Google Gemini AI (রাইটিং কোচ ও অনুশীলনী সহায়তা)", "1. Google Gemini AI (Writing Coach & Exercise Assistant)"],
+  ["২. অনলাইন পেমেন্ট গেটওয়ে ক্রেডেনশিয়াল (bKash PGW & SSLCommerz)", "2. Online Payment Gateway Credentials (bKash PGW & SSLCommerz)"],
+  ["🎥 ৩. লাইভ ভিডিও সার্ভার ও অটোমেটেড ইমেইল সার্ভিস", "🎥 3. Live Video Server & Automated Email Service"],
+  ["✓ এনক্রিপ্টেড ভল্টে সব API কী সংরক্ষণ করুন", "✓ Save All API Keys to Encrypted Vault"],
+  ["⚡ Gemini সংযোগ পরীক্ষা করুন", "⚡ Test Gemini Connection"],
+  ["✓ সংরক্ষণ করুন", "✓ Save"],
+  ["সংরক্ষণ করুন", "Save"],
+  ["রিসেট", "Reset"],
+  ["মুছুন", "Delete"],
+  ["সম্পাদনা", "Edit"],
+  ["রিফ্রেশ", "Refresh"],
+  ["লোড হচ্ছে…", "Loading…"],
+  ["লোড হচ্ছে...", "Loading..."],
+  ["ক্যাটাগরি", "Category"],
+  ["লেখক", "Author"],
+  ["বইয়ের নাম", "Book Title"],
+  ["অধ্যায়", "Chapter"],
+  ["অধ্যায়", "Chapter"],
+  ["পৃষ্ঠা", "pages"],
+  ["সদস্য", "members"],
+  ["মেন্টর:", "Mentor:"],
+  ["মেন্টর", "Mentor"],
+  ["গবেষক", "Researcher"],
+  ["অ্যাডমিন", "Admin"],
+  ["দিন", "days"],
+  ["সক্রিয়", "Active"],
+  ["সক্রিয়", "Active"],
+  ["পেন্ডিং", "Pending"],
+  ["সম্পন্ন", "Completed"],
+  ["ইমেইল", "Email"],
+  ["বিভাগ", "Department"],
+  ["রোল", "Role"],
+  ["ব্যালেন্স", "Balance"],
+  ["স্ট্যাটাস", "Status"],
+  ["অ্যাকশন", "Action"],
+  ["তারিখ", "Date"],
+  ["ফোন", "Phone"],
+  ["ঠিকানা", "Address"],
+  ["— নির্বাচন করুন —", "— Select —"],
+  ["— নেই —", "— None —"],
+];
+
+export function translateAdminTextToEnglish(raw: string): string {
+  if (!raw || !/[\u0980-\u09FF]/.test(raw)) return raw;
+  let out = raw;
+  for (const [bn, en] of PHRASE_MAP) {
+    if (out.includes(bn)) {
+      out = out.split(bn).join(en);
+    }
+  }
+  out = bnDigitsToEn(out);
+  return out;
+}
+
+const origTextMap = new WeakMap<Text, string>();
+const origPlaceholderMap = new WeakMap<Element, string>();
+const origTitleMap = new WeakMap<Element, string>();
+
+function applyDomLanguage(root: HTMLElement, lang: AppLang) {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const textNodes: Text[] = [];
+  let current = walker.nextNode();
+  while (current) {
+    const parentTag = current.parentElement?.tagName;
+    if (parentTag !== "SCRIPT" && parentTag !== "STYLE" && parentTag !== "TEXTAREA") {
+      textNodes.push(current as Text);
+    }
+    current = walker.nextNode();
+  }
+
+  for (const node of textNodes) {
+    const curVal = node.nodeValue ?? "";
+    if (lang === "en") {
+      const savedOrig = origTextMap.get(node);
+      const sourceBn =
+        savedOrig && /[\u0980-\u09FF]/.test(curVal)
+          ? curVal
+          : savedOrig ?? curVal;
+      if (/[\u0980-\u09FF]/.test(sourceBn)) {
+        origTextMap.set(node, sourceBn);
+        const translated = translateAdminTextToEnglish(sourceBn);
+        if (translated !== curVal) {
+          node.nodeValue = translated;
+        }
+      }
+    } else {
+      const savedOrig = origTextMap.get(node);
+      if (savedOrig && curVal !== savedOrig) {
+        node.nodeValue = savedOrig;
+      }
+    }
+  }
+
+  const attrEls = root.querySelectorAll("[placeholder],[title]");
+  attrEls.forEach((el) => {
+    const ph = el.getAttribute("placeholder");
+    if (ph != null) {
+      if (lang === "en") {
+        const src = origPlaceholderMap.get(el) ?? ph;
+        if (/[\u0980-\u09FF]/.test(src)) {
+          origPlaceholderMap.set(el, src);
+          const tr = translateAdminTextToEnglish(src);
+          if (tr !== ph) el.setAttribute("placeholder", tr);
+        }
+      } else {
+        const saved = origPlaceholderMap.get(el);
+        if (saved && ph !== saved) el.setAttribute("placeholder", saved);
+      }
+    }
+
+    const ti = el.getAttribute("title");
+    if (ti != null) {
+      if (lang === "en") {
+        const src = origTitleMap.get(el) ?? ti;
+        if (/[\u0980-\u09FF]/.test(src)) {
+          origTitleMap.set(el, src);
+          const tr = translateAdminTextToEnglish(src);
+          if (tr !== ti) el.setAttribute("title", tr);
+        }
+      } else {
+        const saved = origTitleMap.get(el);
+        if (saved && ti !== saved) el.setAttribute("title", saved);
+      }
+    }
+  });
+}
+
+export function AdminI18nContainer({
+  lang,
+  children,
+  className = "",
+}: {
+  lang: AppLang;
+  children: React.ReactNode;
+  className?: string;
+}) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const applyingRef = useRef(false);
+
+  useEffect(() => {
+    const root = ref.current;
+    if (!root) return;
+
+    const run = () => {
+      if (applyingRef.current) return;
+      applyingRef.current = true;
+      try {
+        applyDomLanguage(root, lang);
+      } finally {
+        applyingRef.current = false;
+      }
+    };
+
+    run();
+
+    const observer = new MutationObserver(() => {
+      if (!applyingRef.current) run();
+    });
+    observer.observe(root, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+    });
+
+    return () => observer.disconnect();
+  }, [lang]);
+
+  return (
+    <AdminLangContext.Provider value={lang}>
+      <div ref={ref} data-admin-lang={lang} className={className}>
+        {children}
+      </div>
+    </AdminLangContext.Provider>
+  );
+}

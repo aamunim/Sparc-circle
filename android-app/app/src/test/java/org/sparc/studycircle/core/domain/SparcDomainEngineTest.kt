@@ -478,8 +478,8 @@ class SparcDomainEngineTest {
         assertEquals("Today", org.sparc.studycircle.ui.MainTab.TODAY.label("en"))
         assertEquals("পড়ুন", org.sparc.studycircle.ui.MainTab.READ.label("bn"))
         assertEquals("Read", org.sparc.studycircle.ui.MainTab.READ.label("en"))
-        assertEquals("সার্কেল", org.sparc.studycircle.ui.MainTab.CIRCLE.label("bn"))
-        assertEquals("Circle", org.sparc.studycircle.ui.MainTab.CIRCLE.label("en"))
+        assertEquals("ব্যাচ", org.sparc.studycircle.ui.MainTab.CIRCLE.label("bn"))
+        assertEquals("Batch", org.sparc.studycircle.ui.MainTab.CIRCLE.label("en"))
         assertEquals("অনুশীলন", org.sparc.studycircle.ui.MainTab.PRACTICE.label("bn"))
         assertEquals("Practice", org.sparc.studycircle.ui.MainTab.PRACTICE.label("en"))
         assertEquals("আমি", org.sparc.studycircle.ui.MainTab.ME.label("bn"))
@@ -546,14 +546,14 @@ class SparcDomainEngineTest {
         assertEquals("গবেষক", UserRole.MEMBER.shortLabel("bn"))
         assertEquals("Researcher", UserRole.MEMBER.shortLabel("en"))
         assertEquals("মেন্টর", UserRole.SUPERVISOR.shortLabel("bn"))
-        assertEquals("সার্কেল লিড", UserRole.MODERATOR.shortLabel("bn"))
+        assertEquals("ব্যাচ লিড", UserRole.MODERATOR.shortLabel("bn"))
 
         // 2. Creating a study circle awards +50 Host points & Circle Initiator badge
         val beforePts = repo.state.value.currentUser.gamificationPoints
         val book = repo.state.value.books.first()
         repo.createNewStudyCircle("Urban Policy Cohort", book, minMembers = 6)
         assertEquals(beforePts + 50, repo.state.value.currentUser.gamificationPoints)
-        assertTrue("Circle Initiator" in repo.state.value.currentUser.earnedBadges)
+        assertTrue("Circle Starter" in repo.state.value.currentUser.earnedBadges)
         val newCircle = repo.state.value.circles.last()
         assertEquals(repo.state.value.currentUser.id, newCircle.initiatorId)
 
@@ -1086,8 +1086,53 @@ class SparcDomainEngineTest {
         val midCheck = repo.checkQuestionInstant(ch1, q1, "My saved answer")
         assertTrue(midCheck.locked)
     }
+
+    @Test
+    fun `v5_2 starter badge, any-peer custom poke, facilitator alarm, session pdfs and 2nd book batch unlock`() {
+        val repo = org.sparc.studycircle.core.data.SparcRepository(
+            supabaseClient = org.sparc.studycircle.core.data.SupabaseRestClient("", ""),
+            useSeedFixtures = true
+        )
+
+        // Starter terminology
+        assertEquals("Starter", ActivityRoleBadge.CIRCLE_INITIATOR.labelEn)
+
+        // Any peer + custom message poke is allowed even after the receiver submitted
+        val result = SparcDomainEngine.validatePoke(
+            senderId = "u-a",
+            receiverId = "u-b",
+            receiverStage = ProgressStage.EXERCISES_SUBMITTED,
+            presetMessage = "Let's revise chapter 3 together tonight!",
+            existingPokesToday = emptyList(),
+            currentHour24Dhaka = 14,
+            isReceiverMuted = false,
+            allowAnyPeerAndCustomMessage = true
+        )
+        assertTrue(result is SparcDomainEngine.PokeValidationResult.Allowed)
+
+        // Facilitator push alarm is recorded locally
+        val circle = repo.state.value.circles.first()
+        val beforeAlarms = repo.state.value.facilitatorAlarms.size
+        repo.sendFacilitatorPushAlarm(circle.id, "Live in 10 min", "Join the live session now", true, null, "")
+        assertEquals(beforeAlarms + 1, repo.state.value.facilitatorAlarms.size)
+
+        // Live session PDF added to multi-file list
+        val beforeFiles = repo.state.value.liveSessionFiles.size
+        repo.upsertLiveSessionSlide(circle.id, 1, "https://example.org/slides.pdf", null)
+        assertTrue(repo.state.value.liveSessionFiles.size > beforeFiles)
+
+        // 2nd different book batch requires wallet unlock
+        val myId = repo.state.value.currentUser.id
+        val myBookIds = repo.state.value.circles.filter { myId in it.memberIds }.map { it.bookId }.toSet()
+        val otherCircle = repo.state.value.circles.firstOrNull {
+            myId !in it.memberIds && it.bookId !in myBookIds && !it.isPrivate
+        }
+        if (myBookIds.isNotEmpty() && otherCircle != null &&
+            repo.state.value.bookOrders.none { it.userId == myId && it.bookId == otherCircle.bookId }
+        ) {
+            val joined = repo.joinStudyCircle(otherCircle.id)
+            assertFalse(joined)
+            assertNotNull(repo.state.value.pendingBatchUnlockPrompt)
+        }
+    }
 }
-
-
-
-

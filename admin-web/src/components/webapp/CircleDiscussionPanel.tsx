@@ -62,10 +62,13 @@ function renderRoleBadge(
   if (presenterUserId && presenterUserId === authorId) {
     return { label: "🎤 উপস্থাপক", cls: "bg-sky-50 text-sky-700 border-sky-200" };
   }
+  if (circle.createdBy === authorId) {
+    return { label: "🚀 স্টার্টার", cls: "bg-emerald-50 text-emerald-800 border-emerald-200" };
+  }
   if (norm === "researcher") {
     return { label: "🔬 গবেষক", cls: "bg-teal-50 text-teal-700 border-teal-200" };
   }
-  return { label: "🚀 উদ্যোক্তা", cls: "bg-slate-100 text-slate-700 border-slate-200" };
+  return { label: "📖 ব্যাচ সদস্য", cls: "bg-slate-100 text-slate-700 border-slate-200" };
 }
 
 export default function CircleDiscussionPanel({

@@ -1,7 +1,8 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  BellRing,
   BookOpen,
   Calendar,
   ClipboardCheck,
@@ -12,8 +13,10 @@ import {
   Moon,
   RefreshCw,
   ShieldCheck,
+  Sparkles,
   Sun,
   User,
+  X,
 } from "lucide-react";
 import {
   friendlyError,
@@ -23,11 +26,13 @@ import {
 import { DEFAULT_LANG, loadLang, saveLang, useThemePref } from "@/lib/theme";
 import {
   DEFAULT_CUSTOMIZATION,
+  buildFallbackBookCoverDataUri,
   loadFullWebWorkspace,
   loadGuestCatalog,
   readCachedWebWorkspace,
   type AppLang,
   type ReaderPaper,
+  type WebFacilitatorAlarm,
   type WebWorkspaceSnapshot,
 } from "@/lib/webappData";
 import { Btn, ErrorBox, Loading } from "@/components/ui";
@@ -53,6 +58,30 @@ interface Props {
   onSwitchToAdminPortal?: () => void;
 }
 
+function playUrgentFacilitatorAlarmTone() {
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    [880, 1174.66, 880, 1174.66, 1318.51].forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "triangle";
+      osc.frequency.value = freq;
+      gain.gain.setValueAtTime(0.22, ctx.currentTime + idx * 0.2);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + idx * 0.2 + 0.18);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(ctx.currentTime + idx * 0.2);
+      osc.stop(ctx.currentTime + idx * 0.2 + 0.19);
+    });
+  } catch {
+    // Browser autoplay policy may block until user interaction
+  }
+}
+
 const MODULES: {
   key: StudentModuleKey;
   bn: string;
@@ -62,7 +91,7 @@ const MODULES: {
 }[] = [
   { key: "today", bn: "আজ", en: "Today", icon: Calendar },
   { key: "read", bn: "পড়ুন", en: "Read", icon: BookOpen, guestAllowed: true },
-  { key: "circle", bn: "সার্কেল", en: "Circle", icon: Compass },
+  { key: "circle", bn: "ব্যাচ", en: "Batch", icon: Compass },
   { key: "practice", bn: "অনুশীলন", en: "Practice", icon: ClipboardCheck },
   { key: "me", bn: "আমি", en: "Me", icon: User },
 ];
@@ -98,6 +127,11 @@ export default function SparcStudentWebApp({
   const [isReaderImmersive, setIsReaderImmersive] = useState(false);
   const [practiceSubRequest, setPracticeSubRequest] = useState<"practice" | "live">("practice");
   const [meSubRequest, setMeSubRequest] = useState<MeSubView>("hub");
+
+  // Facilitator ringing alarm & periodic spotlight book batch promo popup
+  const [ringingAlarm, setRingingAlarm] = useState<WebFacilitatorAlarm | null>(null);
+  const [spotlightPromoIdx, setSpotlightPromoIdx] = useState(0);
+  const [showSpotlightPopup, setShowSpotlightPopup] = useState(false);
 
   // PWA Install Prompt capture
   const [installEvent, setInstallEvent] = useState<BeforeInstallPromptEvent | null>(null);
@@ -194,6 +228,9 @@ export default function SparcStudentWebApp({
           bookOrders: [],
           gamifiedRuns: [],
           quizDuels: [],
+          facilitatorAlarms: [],
+          liveSessionFiles: [],
+          unlockedBookIds: [],
         };
         setSnapshot(guestSnap);
         setSelectedBookId((prev) => prev || guest.books[0]?.id || "");
@@ -253,6 +290,86 @@ export default function SparcStudentWebApp({
     };
   }, [isGuest, me, loadData]);
 
+  // Watch Facilitator Push Alarms & Notifications in real time
+  useEffect(() => {
+    if (typeof window === "undefined" || isGuest || !me || !snapshot) return;
+    const myCircleIds = new Set(
+      snapshot.circles.filter((c) => c.memberIds.includes(me.id)).map((c) => c.id)
+    );
+    const seenKey = `sparc.web.seenAlarms.${me.id}`;
+    let seen: string[] = [];
+    try {
+      seen = JSON.parse(window.localStorage.getItem(seenKey) ?? "[]");
+    } catch {
+      seen = [];
+    }
+    const seenSet = new Set(seen);
+    const nowMs = Date.now();
+    // Only ring alarms created within the last 12 hours that haven't been seen yet
+    const dueAlarm = (snapshot.facilitatorAlarms ?? []).find((a) => {
+      if (seenSet.has(a.id)) return false;
+      if (a.circleId && !myCircleIds.has(a.circleId)) return false;
+      const createdMs = a.createdAt ? new Date(a.createdAt).getTime() : nowMs;
+      if (nowMs - createdMs > 12 * 3600 * 1000) return false;
+      if (a.scheduledFor) {
+        const schedMs = new Date(a.scheduledFor).getTime();
+        if (schedMs > nowMs + 30_000) return false;
+      }
+      return true;
+    });
+    if (!dueAlarm) return;
+
+    const nextSeen = [dueAlarm.id, ...seen].slice(0, 60);
+    window.localStorage.setItem(seenKey, JSON.stringify(nextSeen));
+
+    if (dueAlarm.isAlarm) {
+      playUrgentFacilitatorAlarmTone();
+      setRingingAlarm(dueAlarm);
+    } else {
+      notify(`${dueAlarm.title}: ${dueAlarm.message}`, "ok");
+    }
+
+    if ("Notification" in window && Notification.permission === "granted") {
+      try {
+        new Notification(dueAlarm.title, { body: dueAlarm.message });
+      } catch {
+        // ignore
+      }
+    }
+  }, [snapshot, isGuest, me, notify]);
+
+  // Unjoined books for periodic Multi-Channel Book Study Batch Promotions
+  const joinedBookIds = useMemo(() => {
+    if (!snapshot || !me) return new Set<string>();
+    const s = new Set<string>(snapshot.unlockedBookIds ?? []);
+    snapshot.circles.forEach((c) => {
+      if (c.memberIds.includes(me.id)) s.add(c.bookId);
+    });
+    return s;
+  }, [snapshot, me]);
+
+  const promoBooks = useMemo(() => {
+    if (!snapshot) return [];
+    const others = snapshot.books.filter((b) => !joinedBookIds.has(b.id));
+    return others.length > 0 ? others : snapshot.books;
+  }, [snapshot, joinedBookIds]);
+
+  // Periodic slide-in promo card for other books' Study Batches (hidden in distraction-free reader)
+  useEffect(() => {
+    if (isGuest || promoBooks.length === 0) return;
+    const initialTimer = window.setTimeout(() => {
+      setShowSpotlightPopup(true);
+    }, 18_000);
+    const repeatTimer = window.setInterval(() => {
+      setSpotlightPromoIdx((idx) => (idx + 1) % promoBooks.length);
+      setShowSpotlightPopup(true);
+    }, 150_000);
+    return () => {
+      window.clearTimeout(initialTimer);
+      window.clearInterval(repeatTimer);
+    };
+  }, [isGuest, promoBooks.length]);
+
   const selectModule = useCallback(
     (key: StudentModuleKey) => {
       if (isGuest && key !== "read") {
@@ -274,6 +391,17 @@ export default function SparcStudentWebApp({
       setActiveModule("read");
     },
     []
+  );
+
+  const handleOpenPromoBookBatch = useCallback(
+    (bookId: string) => {
+      setSelectedBookId(bookId);
+      const targetCircle = snapshot?.circles.find((c) => c.bookId === bookId);
+      if (targetCircle) setActiveCircleId(targetCircle.id);
+      setShowSpotlightPopup(false);
+      selectModule("circle");
+    },
+    [snapshot, selectModule]
   );
 
   const handleJumpLegacyOrSub = useCallback(
@@ -308,6 +436,9 @@ export default function SparcStudentWebApp({
   const canOpenAdmin = Boolean(me && me.access !== "none" && onSwitchToAdminPortal);
   const isBn = lang === "bn";
   const currentMeta = MODULES.find((m) => m.key === activeModule) ?? MODULES[0];
+  const activeSpotlightBook =
+    promoBooks.length > 0 ? promoBooks[spotlightPromoIdx % promoBooks.length] : null;
+  const isFirstBatchFreeAvailable = joinedBookIds.size === 0;
 
   return (
     <div className="min-h-screen flex flex-col lg:flex-row bg-paper text-ink">
@@ -527,6 +658,7 @@ export default function SparcStudentWebApp({
                   activeCircleId={activeCircleId}
                   onContinueReading={handleContinueReading}
                   onNavigate={(tab, sub) => handleJumpLegacyOrSub(tab, sub)}
+                  onOpenPromoBookBatch={handleOpenPromoBookBatch}
                 />
               )}
 
@@ -583,6 +715,7 @@ export default function SparcStudentWebApp({
                   pokes={snapshot.pokes}
                   notify={notify}
                   onRefresh={loadData}
+                  onOpenWallet={() => handleJumpLegacyOrSub("me", "wallet")}
                 />
               )}
 
@@ -608,6 +741,7 @@ export default function SparcStudentWebApp({
                   myProgress={snapshot.myProgress}
                   publicMemberChapterStages={snapshot.publicMemberChapterStages}
                   sessions={snapshot.sessions}
+                  liveSessionFiles={snapshot.liveSessionFiles}
                   circleDiscussions={snapshot.circleDiscussions}
                   notify={notify}
                   onRefresh={loadData}
@@ -639,6 +773,120 @@ export default function SparcStudentWebApp({
           ) : null}
         </main>
       </div>
+
+      {/* Facilitator Ringing Push Alarm Full-Attention Overlay */}
+      {ringingAlarm && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-surface rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl border-2 border-gold animate-in fade-in zoom-in-95">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <span className="w-10 h-10 rounded-full bg-gold-soft text-gold flex items-center justify-center animate-bounce">
+                  <BellRing className="w-5 h-5" />
+                </span>
+                <div>
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-gold">
+                    {isBn ? "ফ্যাসিলিটেটর স্টাডি অ্যালার্ম" : "Facilitator Push Alarm"}
+                  </p>
+                  <h3 className="text-base font-bold text-ink">{ringingAlarm.title}</h3>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRingingAlarm(null)}
+                className="text-muted hover:text-ink cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-sm text-ink leading-relaxed">{ringingAlarm.message}</p>
+            <div className="flex flex-wrap justify-end gap-2 pt-2">
+              <Btn variant="ghost" onClick={() => setRingingAlarm(null)}>
+                {isBn ? "বন্ধ করুন" : "Dismiss Alarm"}
+              </Btn>
+              <Btn
+                onClick={() => {
+                  const cid = ringingAlarm.circleId;
+                  setRingingAlarm(null);
+                  if (cid) setActiveCircleId(cid);
+                  handleJumpLegacyOrSub("practice", "live");
+                }}
+              >
+                🎥 {isBn ? "লাইভ সেশনে যান" : "Open Live Session"}
+              </Btn>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Periodic Slide-In Book Study Batch Promo Popup (hidden in distraction-free reader) */}
+      {!isGuest &&
+        showSpotlightPopup &&
+        activeSpotlightBook &&
+        !(isReaderImmersive && activeModule === "read") && (
+          <div className="fixed right-4 bottom-20 lg:bottom-5 z-40 max-w-sm w-[calc(100%-2rem)] bg-surface rounded-2xl border border-brand/30 shadow-2xl p-3.5 flex items-center gap-3">
+            <img
+              src={
+                activeSpotlightBook.coverUrl ||
+                buildFallbackBookCoverDataUri(
+                  activeSpotlightBook.title,
+                  activeSpotlightBook.author
+                )
+              }
+              alt={activeSpotlightBook.title}
+              className="w-14 h-20 rounded-lg object-cover border border-line shrink-0 shadow-xs"
+            />
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex items-center justify-between gap-1">
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-brand-soft text-brand">
+                  <Sparkles className="w-3 h-3" />
+                  {isFirstBatchFreeAvailable
+                    ? isBn
+                      ? "১ম বইয়ের ব্যাচ ফ্রি!"
+                      : "1st Book Batch FREE!"
+                    : isBn
+                    ? activeSpotlightBook.promoBadgeBn || "নতুন ব্যাচে ভর্তি চলছে"
+                    : activeSpotlightBook.promoBadgeEn || "New Batch Enrolling"}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowSpotlightPopup(false)}
+                  className="text-muted hover:text-ink p-0.5 cursor-pointer"
+                  aria-label="Close promotion"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <p className="text-xs font-bold text-ink truncate">{activeSpotlightBook.title}</p>
+              <p className="text-[11px] text-muted line-clamp-2">
+                {isBn
+                  ? activeSpotlightBook.promoHeadlineBn ||
+                    "সহপাঠী ও মেন্টরের সাথে নতুন স্টাডি ব্যাচে যোগ দিয়ে একসাথে বইটি শেষ করুন!"
+                  : activeSpotlightBook.promoHeadlineEn ||
+                    "Join peers & mentors in an active Study Batch for this book!"}
+              </p>
+              <div className="pt-0.5 flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleOpenPromoBookBatch(activeSpotlightBook.id)}
+                  className="px-2.5 py-1 rounded-lg bg-brand text-brand-on text-[11px] font-semibold hover:opacity-90 cursor-pointer"
+                >
+                  {isBn ? "ব্যাচে যোগ দিন →" : "Join Study Batch →"}
+                </button>
+                {promoBooks.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSpotlightPromoIdx((idx) => (idx + 1) % promoBooks.length)
+                    }
+                    className="text-[11px] text-muted hover:text-ink cursor-pointer"
+                  >
+                    {isBn ? "পরের বই" : "Next book"}
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
 
       {/* Mobile Bottom Navigation Dock (hidden during distraction-free reader) */}
       {!(isReaderImmersive && activeModule === "read") && (

@@ -134,6 +134,9 @@ fun LibraryAndReaderScreen(
                         templateImportBook = targetBook
                         templateInitialChapterNo = 1
                     }
+                },
+                onUploadBookCover = { b, n, bytes, m ->
+                    if (canAuthorContent) repository.uploadBookCoverAndSave(b.id, n, bytes, m)
                 }
             )
         } else if (selectedBook != null && selectedBook.chapters.isNotEmpty()) {
@@ -265,7 +268,8 @@ private fun AcademicLibraryCatalogView(
     onOrderHardcopy: (BookItem) -> Unit,
     onOpenCloudUpload: (BookItem?) -> Unit,
     onOpenCurriculumBuilder: (BookItem) -> Unit,
-    onOpenTemplateImport: (BookItem) -> Unit
+    onOpenTemplateImport: (BookItem) -> Unit,
+    onUploadBookCover: (BookItem, String, ByteArray, String) -> Unit = { _, _, _, _ -> }
 ) {
     val p = LocalSparcPalette.current
 
@@ -353,6 +357,23 @@ private fun AcademicLibraryCatalogView(
 
         items(books, key = { it.id }) { book ->
             val context = LocalContext.current
+            val scope = rememberCoroutineScope()
+            val coverPickerLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+                contract = androidx.activity.result.contract.ActivityResultContracts.GetContent()
+            ) { uri: Uri? ->
+                if (uri != null) {
+                    scope.launch {
+                        val bytes = withContext(Dispatchers.IO) {
+                            context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        }
+                        if (bytes != null && bytes.isNotEmpty()) {
+                            val mime = context.contentResolver.getType(uri) ?: "image/jpeg"
+                            val fname = resolveDisplayName(context, uri, "cover.jpg")
+                            onUploadBookCover(book, fname, bytes, mime)
+                        }
+                    }
+                }
+            }
             val hasCloudPdf = book.pdfUrl.startsWith("http") && !book.pdfUrl.contains("storage.sparc.org.bd")
             val isOfflineCached = remember(book.pdfUrl) {
                 hasCloudPdf && java.io.File(
@@ -369,28 +390,14 @@ private fun AcademicLibraryCatalogView(
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                     verticalAlignment = Alignment.Top
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .width(84.dp)
-                            .height(118.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(p.primaryGradient)
-                            .padding(10.dp)
-                    ) {
-                        Column(
-                            modifier = Modifier.fillMaxSize(),
-                            verticalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text("SPARC READ", color = Color.White.copy(alpha = 0.8f), fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                            Text(
-                                text = book.title.take(26),
-                                color = Color.White,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                lineHeight = 14.sp
-                            )
-                        }
-                    }
+                    SparcBookCoverImage(
+                        coverUrl = book.coverUrl,
+                        title = book.title,
+                        author = book.author,
+                        width = 84.dp,
+                        height = 118.dp,
+                        cornerRadius = 14.dp
+                    )
 
                     Column(
                         modifier = Modifier.weight(1f),
@@ -404,6 +411,17 @@ private fun AcademicLibraryCatalogView(
                                         color = p.accentText,
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+                            if (book.isFreeBatchEligible) {
+                                Surface(shape = RoundedCornerShape(8.dp), color = p.primarySoft) {
+                                    Text(
+                                        text = tr("🎁 ১ম ব্যাচ ফ্রি", "🎁 1st Batch Free"),
+                                        color = p.primarySoftText,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.ExtraBold,
                                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
                                     )
                                 }
@@ -440,17 +458,6 @@ private fun AcademicLibraryCatalogView(
                                     )
                                 }
                             }
-                            if (book.chapters.any { it.fullTextContent.isNotBlank() || it.contentMode == "text" || it.contentMode == "hybrid" }) {
-                                Surface(shape = RoundedCornerShape(8.dp), color = p.primarySoft) {
-                                    Text(
-                                        text = tr("📝 টেক্সট সিঙ্ক", "📝 Read-Along"),
-                                        color = p.primarySoftText,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                                    )
-                                }
-                            }
                         }
 
                         Text(book.title, style = MaterialTheme.typography.titleMedium, color = p.text)
@@ -473,7 +480,7 @@ private fun AcademicLibraryCatalogView(
                     }
                 }
 
-                // Primary Row: Read & Listen + Study Circle & Invite Connection!
+                // Primary Row: Read & Listen + Study Batch & Invite Connection!
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = { onReadFreeChapter(book) },
@@ -498,7 +505,7 @@ private fun AcademicLibraryCatalogView(
                         ) {
                             Icon(Icons.Default.GroupAdd, contentDescription = null, tint = p.primarySoftText, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(5.dp))
-                            Text(tr("সার্কেল ও ইনভাইট", "Circle & Invite"), color = p.primarySoftText, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            Text(tr("ব্যাচ ও ইনভাইট", "Batch & Invite"), color = p.primarySoftText, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         }
                     }
                 }
@@ -513,19 +520,28 @@ private fun AcademicLibraryCatalogView(
                             .clickable { onOrderHardcopy(book) }
                     ) {
                         Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 8.dp)) {
-                            Text(tr("📦 প্রিন্টেড হার্ডকপি অর্ডার", "📦 Order Hardcopy"), color = p.text, fontWeight = FontWeight.SemiBold, fontSize = 11.5.sp)
+                            Text(tr("📦 হার্ডকপি অর্ডার", "📦 Order Hardcopy"), color = p.text, fontWeight = FontWeight.SemiBold, fontSize = 11.5.sp)
                         }
                     }
                     if (canAuthorContent) {
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = p.cardAlt,
+                            modifier = Modifier.clickable { coverPickerLauncher.launch("image/*") }
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 9.dp, vertical = 8.dp)) {
+                                Text(tr("🖼️ কভার", "🖼️ Cover"), color = p.text, fontWeight = FontWeight.SemiBold, fontSize = 11.sp)
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = p.cardAlt,
                             modifier = Modifier
-                                .weight(1.15f)
+                                .weight(1.05f)
                                 .clickable { onOpenTemplateImport(book) }
                         ) {
                             Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 8.dp)) {
-                                Text(tr("📋 টেমপ্লেট অনুশীলনী", "📋 Template"), color = p.text, fontWeight = FontWeight.SemiBold, fontSize = 11.sp)
+                                Text(tr("📋 টেমপ্লেট", "📋 Template"), color = p.text, fontWeight = FontWeight.SemiBold, fontSize = 11.sp)
                             }
                         }
                         Surface(
@@ -720,8 +736,8 @@ private fun SmartPaperReaderView(
                     ) {
                         Text(
                             text = lockBannerMessage ?: tr(
-                                "${if (cohortGate.gateMet) "🔓" else "🔒"} কোহর্ট রিডিং প্র্যাকটিস গেট (অধ্যায় ${cohortGate.currentGroupChapter}): ${cohortGate.completedMembers}/${cohortGate.totalMembers} জন (${cohortGate.percent}% / ৮০% মিনিমাম)",
-                                "${if (cohortGate.gateMet) "🔓" else "🔒"} Cohort Reading Practice Gate (Ch ${cohortGate.currentGroupChapter}): ${cohortGate.completedMembers}/${cohortGate.totalMembers} (${cohortGate.percent}% / 80% min)"
+                                "${if (cohortGate.gateMet) "🔓" else "🔒"} ব্যাচ রিডিং প্র্যাকটিস গেট (অধ্যায় ${cohortGate.currentGroupChapter}): ${cohortGate.completedMembers}/${cohortGate.totalMembers} জন (${cohortGate.percent}% / ৮০% মিনিমাম)",
+                                "${if (cohortGate.gateMet) "🔓" else "🔒"} Batch Reading Practice Gate (Ch ${cohortGate.currentGroupChapter}): ${cohortGate.completedMembers}/${cohortGate.totalMembers} (${cohortGate.percent}% / 80% min)"
                             ),
                             color = if (cohortGate.gateMet && lockBannerMessage == null) p.primarySoftText else p.accentText,
                             fontSize = 11.5.sp,
@@ -2108,7 +2124,7 @@ private fun BookCircleAndInviteBottomSheet(
                 val codeInfo = selectedCircle?.inviteCode?.let { " (Invite Code: $it)" } ?: ""
                 val shareMessage = tr(
                     "📚 আমি SPARC Study Circle-এ \"${book.title}\" (${book.author}) পড়ছি! আমাদের \"$circleLabel\" পাঠচক্রে যুক্ত হোন$codeInfo — রেফারেল কোড: ${state.currentUser.referralCode}",
-                    "📚 I'm reading \"${book.title}\" (${book.author}) on SPARC Study Circle! Join our \"$circleLabel\" cohort$codeInfo — Referral Code: ${state.currentUser.referralCode}"
+                    "📚 I'm reading \"${book.title}\" (${book.author}) on SPARC Study Circle! Join our \"$circleLabel\" batch$codeInfo — Referral Code: ${state.currentUser.referralCode}"
                 )
 
                 Surface(

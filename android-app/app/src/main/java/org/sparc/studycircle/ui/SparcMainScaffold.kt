@@ -53,7 +53,7 @@ val LocalSparcFullScreenOverlay = compositionLocalOf<((@Composable () -> Unit)?)
 enum class MainTab(val titleBn: String, val titleEn: String, val icon: ImageVector) {
     TODAY("আজ", "Today", Icons.Default.Home),
     READ("পড়ুন", "Read", Icons.AutoMirrored.Filled.MenuBook),
-    CIRCLE("সার্কেল", "Circle", Icons.Default.Groups),
+    CIRCLE("ব্যাচ", "Batch", Icons.Default.Groups),
     PRACTICE("অনুশীলন", "Practice", Icons.Default.School),
     ME("আমি", "Me", Icons.Default.Person);
 
@@ -63,7 +63,7 @@ enum class MainTab(val titleBn: String, val titleEn: String, val icon: ImageVect
         fun fromSaved(raw: String?): MainTab = when (raw?.uppercase()?.trim()) {
             "TODAY", "HOME" -> TODAY
             "READ", "LIBRARY" -> READ
-            "CIRCLE" -> CIRCLE
+            "CIRCLE", "BATCH" -> CIRCLE
             "PRACTICE", "ASSESSMENT" -> PRACTICE
             "ME", "DIRECTORY", "RESEARCH" -> ME
             else -> TODAY
@@ -76,6 +76,7 @@ fun SparcMainScaffold(repository: SparcRepository) {
     val state by repository.state.collectAsState()
     val p = LocalSparcPalette.current
     val lang = LocalAppLanguage.current
+    val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
 
     val initialTab = remember(state.uiCustomization.defaultLandingTab) {
@@ -91,6 +92,42 @@ fun SparcMainScaffold(repository: SparcRepository) {
     var meTriggerTick by remember { mutableIntStateOf(0) }
     var showSettingsPage by remember { mutableStateOf(false) }
     var fullScreenOverlay by remember { mutableStateOf<(@Composable () -> Unit)?>(null) }
+
+    // Periodic Other-Book Study Batch Spotlight Promo Popup & Notification
+    val joinedBookIds = remember(state.circles, state.unlockedBookIds, state.currentUser.id) {
+        state.unlockedBookIds + state.circles.filter { state.currentUser.id in it.memberIds }.map { it.bookId }
+    }
+    val promoBooks = remember(state.books, joinedBookIds) {
+        val others = state.books.filter { it.id !in joinedBookIds }
+        if (others.isNotEmpty()) others else state.books
+    }
+    var spotlightPromoIdx by remember { mutableIntStateOf(0) }
+    var showSpotlightPromoPopup by remember { mutableStateOf(false) }
+
+    LaunchedEffect(state.isAuthenticated, promoBooks.size) {
+        if (state.isAuthenticated && promoBooks.isNotEmpty()) {
+            delay(20_000L)
+            showSpotlightPromoPopup = true
+            while (true) {
+                delay(150_000L)
+                spotlightPromoIdx = (spotlightPromoIdx + 1) % promoBooks.size
+                showSpotlightPromoPopup = true
+                val b = promoBooks[spotlightPromoIdx % promoBooks.size]
+                val notifTitle = if (lang == "en") "📚 Join Study Batch: ${b.title}" else "📚 নতুন স্টাডি ব্যাচে যোগ দিন: ${b.title}"
+                val notifBody = if (lang == "en") {
+                    b.promoHeadlineEn.ifBlank { "Read & practice together with mentors in an active Study Batch!" }
+                } else {
+                    b.promoHeadlineBn.ifBlank { "সহপাঠী ও মেন্টরের সাথে নতুন স্টাডি ব্যাচে যোগ দিয়ে একসাথে বইটি শেষ করুন!" }
+                }
+                org.sparc.studycircle.core.media.SparcNotificationHelper.dispatchAlert(
+                    context = context,
+                    title = notifTitle,
+                    body = notifBody,
+                    enforceQuietHours = state.uiCustomization.quietHoursEnabled
+                )
+            }
+        }
+    }
 
     // Safety heartbeat sync (WebSocket handles sub-second real-time updates; 45s safety check)
     LaunchedEffect(state.isAuthenticated, state.isSupabaseConnected, state.isRealtimeConnected) {
@@ -275,6 +312,20 @@ fun SparcMainScaffold(repository: SparcRepository) {
                                 meInitialSection = MeSection.LEADERBOARD
                                 meTriggerTick++
                                 currentTab = MainTab.ME
+                            },
+                            onOpenPromoBookBatch = { bookId ->
+                                val targetCircle = state.circles.firstOrNull { it.bookId == bookId }
+                                if (targetCircle != null) {
+                                    repository.selectActiveCircle(targetCircle.id)
+                                    currentTab = MainTab.CIRCLE
+                                } else {
+                                    readerTargetBookId = bookId
+                                    readerInitialSubTab = 0
+                                    currentTab = MainTab.READ
+                                }
+                            },
+                            onUpdatePersonalAlarm = { cfg ->
+                                repository.updatePersonalStudyAlarm(cfg)
                             }
                         )
 
@@ -314,6 +365,86 @@ fun SparcMainScaffold(repository: SparcRepository) {
                             initialSection = meInitialSection,
                             sectionTriggerTick = meTriggerTick
                         )
+                    }
+
+                    // Periodic Spotlight Slide-In Promo Card for Other Books' Study Batches
+                    val spotBook = promoBooks.getOrNull(spotlightPromoIdx % promoBooks.size.coerceAtLeast(1))
+                    if (showSpotlightPromoPopup && spotBook != null && !hideChrome && currentTab != MainTab.PRACTICE) {
+                        val isFirstFree = joinedBookIds.isEmpty() && spotBook.isFreeBatchEligible
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = p.card,
+                            border = BorderStroke(1.2.dp, p.primary),
+                            shadowElevation = 10.dp,
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                                .fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                org.sparc.studycircle.ui.components.SparcBookCoverImage(
+                                    coverUrl = spotBook.coverUrl,
+                                    title = spotBook.title,
+                                    author = spotBook.author,
+                                    width = 52.dp,
+                                    height = 74.dp,
+                                    cornerRadius = 8.dp
+                                )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Text(
+                                        text = if (isFirstFree) {
+                                            tr("🎁 ১ম বইয়ের ব্যাচে ফ্রি অ্যাক্সেস!", "🎁 1st Book Batch FREE!")
+                                        } else {
+                                            tr(spotBook.promoBadgeBn, spotBook.promoBadgeEn)
+                                        },
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = p.primary
+                                    )
+                                    Text(
+                                        text = spotBook.title,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = p.text,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        TextButton(
+                                            onClick = {
+                                                showSpotlightPromoPopup = false
+                                                val targetCircle = state.circles.firstOrNull { it.bookId == spotBook.id }
+                                                if (targetCircle != null) {
+                                                    repository.selectActiveCircle(targetCircle.id)
+                                                }
+                                                currentTab = MainTab.CIRCLE
+                                            },
+                                            contentPadding = PaddingValues(0.dp)
+                                        ) {
+                                            Text(
+                                                tr("ব্যাচে যোগ দিন →", "Join Study Batch →"),
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = p.primary
+                                            )
+                                        }
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { showSpotlightPromoPopup = false },
+                                    modifier = Modifier.size(26.dp)
+                                ) {
+                                    Icon(Icons.Default.Close, contentDescription = "Close", tint = p.muted, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -397,6 +528,138 @@ fun SparcMainScaffold(repository: SparcRepository) {
                 Box(modifier = Modifier.fillMaxSize().imePadding()) {
                     overlayContent()
                 }
+            }
+
+            // Facilitator Ringing Push Alarm Full-Attention Dialog
+            state.activeRingingAlarm?.let { alarm ->
+                AlertDialog(
+                    onDismissRequest = { repository.dismissActiveRingingAlarm() },
+                    containerColor = p.card,
+                    titleContentColor = p.text,
+                    textContentColor = p.text,
+                    title = {
+                        Text(
+                            text = "⏰ ${alarm.title}",
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 17.sp
+                        )
+                    },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = tr(
+                                    "মেন্টর / ফ্যাসিলিটেটর (${alarm.senderName}) থেকে জরুরি পুশ অ্যালার্ম:",
+                                    "Urgent Push Alarm from Facilitator (${alarm.senderName}):"
+                                ),
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = p.primary
+                            )
+                            Text(alarm.message, fontSize = 14.sp, color = p.text)
+                        }
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                val cid = alarm.circleId
+                                repository.dismissActiveRingingAlarm()
+                                if (!cid.isNullOrBlank()) repository.selectActiveCircle(cid)
+                                practiceInitialSubTab = 1
+                                practiceTriggerTick++
+                                currentTab = MainTab.PRACTICE
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = p.primary)
+                        ) {
+                            Text(tr("🎥 লাইভ সেশনে যান", "🎥 Open Live Session"))
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { repository.dismissActiveRingingAlarm() }) {
+                            Text(tr("বন্ধ করুন", "Dismiss"))
+                        }
+                    }
+                )
+            }
+
+            // Global 2nd+ Book Study Batch Wallet Unlock Dialog (1st Book Batch Free Policy)
+            state.pendingBatchUnlockPrompt?.let { unlock ->
+                val canAfford = state.currentUser.walletBalanceBdt >= unlock.feeBdt
+                AlertDialog(
+                    onDismissRequest = { repository.dismissBatchUnlockPrompt() },
+                    containerColor = p.card,
+                    titleContentColor = p.text,
+                    textContentColor = p.text,
+                    title = {
+                        Text(
+                            text = tr("📚 নতুন বইয়ের স্টাডি ব্যাচ আনলক", "📚 Unlock Additional Book Study Batch"),
+                            fontWeight = FontWeight.Bold
+                        )
+                    },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = tr(unlock.messageBn, unlock.messageEn),
+                                fontSize = 13.5.sp,
+                                color = p.text
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = p.cardAlt,
+                                border = BorderStroke(1.dp, p.border),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column {
+                                        Text(tr("ব্যাচ ফি", "Batch Fee"), fontSize = 11.sp, color = p.muted)
+                                        Text("৳${unlock.feeBdt.toInt()}", fontWeight = FontWeight.ExtraBold, color = p.text)
+                                    }
+                                    Column(horizontalAlignment = Alignment.End) {
+                                        Text(tr("ওয়ালেট ব্যালেন্স", "Wallet Balance"), fontSize = 11.sp, color = p.muted)
+                                        Text(
+                                            "৳${state.currentUser.walletBalanceBdt.toInt()}",
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = if (canAfford) p.primary else MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        if (canAfford) {
+                            Button(
+                                onClick = {
+                                    if (repository.unlockSecondBookBatchWithWallet(unlock.circleId, unlock.inviteCode)) {
+                                        currentTab = MainTab.CIRCLE
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = p.primary)
+                            ) {
+                                Text(tr("🔓 ৳${unlock.feeBdt.toInt()} দিয়ে আনলক করুন", "🔓 Unlock Batch (৳${unlock.feeBdt.toInt()})"))
+                            }
+                        } else {
+                            Button(
+                                onClick = {
+                                    repository.dismissBatchUnlockPrompt()
+                                    meInitialSection = MeSection.WALLET
+                                    meTriggerTick++
+                                    currentTab = MainTab.ME
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = p.primary)
+                            ) {
+                                Text(tr("💳 ওয়ালেট টপ-আপ", "💳 Top Up Wallet"))
+                            }
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { repository.dismissBatchUnlockPrompt() }) {
+                            Text(tr("পরে", "Later"))
+                        }
+                    }
+                )
             }
         }
     }

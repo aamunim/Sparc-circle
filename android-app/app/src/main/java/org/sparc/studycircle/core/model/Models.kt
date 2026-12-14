@@ -79,8 +79,8 @@ data class AppCustomizationConfig(
     val appTaglineEn: String = "Learning Academic Writing While Reading",
     val splashQuoteBn: String = "যৌথ পাঠ, গভীর চিন্তা ও একাডেমিক গবেষণার সমন্বিত প্ল্যাটফর্ম",
     val splashQuoteEn: String = "Collaborative reading, critical inquiry & scholarly writing",
-    val announcementBannerBn: String = "📢 নতুন কোহর্টে ভর্তি ও ১ম অধ্যায়ের ফ্রি রিডিং চলছে!",
-    val announcementBannerEn: String = "📢 New cohort enrollment & free Chapter 1 reading are open!",
+    val announcementBannerBn: String = "📢 নতুন ব্যাচে ভর্তি ও ১ম বইয়ের ফ্রি স্টাডি ব্যাচ চলছে!",
+    val announcementBannerEn: String = "📢 New Study Batch enrollment & 1st Book Free Batch access are open!",
     val showAnnouncementBanner: Boolean = true,
     val bkashMerchantNumber: String = "01700-000000",
     val nagadMerchantNumber: String = "01800-000000",
@@ -143,8 +143,8 @@ enum class UserRole(
     val badgeEmoji: String
 ) {
     MEMBER("গবেষক (Researcher)", "Researcher", "গবেষক", "Researcher", "🔬"),
-    MODERATOR("সার্কেল লিড (Circle Lead)", "Circle Lead", "সার্কেল লিড", "Circle Lead", "⭐"),
-    SUPERVISOR("মেন্টর (Mentor)", "Mentor (Supervisor)", "মেন্টর", "Mentor", "🎓"),
+    MODERATOR("ব্যাচ লিড (Batch Lead)", "Batch Lead", "ব্যাচ লিড", "Batch Lead", "⭐"),
+    SUPERVISOR("মেন্টর (Mentor)", "Mentor (Facilitator)", "মেন্টর", "Mentor", "🎓"),
     SPARC_REP("স্পার্ক প্রতিনিধি", "SPARC Rep", "প্রতিনিধি", "SPARC Rep", "🛡️"),
     ADMIN("অ্যাডমিন (SPARC টিম)", "Admin (SPARC Team)", "অ্যাডমিন", "Admin", "🛡️");
 
@@ -161,8 +161,8 @@ enum class ActivityRoleBadge(
     val labelEn: String,
     val emoji: String
 ) {
-    CIRCLE_INITIATOR("গ্রুপ উদ্যোক্তা", "Circle Host", "🚀"),
-    CIRCLE_LEAD("সার্কেল লিড", "Circle Lead", "⭐"),
+    CIRCLE_INITIATOR("স্টার্টার", "Starter", "🚀"),
+    CIRCLE_LEAD("ব্যাচ লিড", "Batch Lead", "⭐"),
     CHAPTER_PRESENTER("উপস্থাপক", "Presenter", "🎤"),
     CO_AUTHOR("সহ-লেখক", "Co-Author", "✍️"),
     PEER_BUDDY("সহপাঠী সঙ্গী", "Peer Buddy", "🤝");
@@ -504,10 +504,17 @@ data class BookItem(
     val subtitle: String,
     val author: String,
     val category: String,
+    val coverUrl: String = "",
     val pdfUrl: String = "",
     val physicalPriceBdt: Double,
     val totalChapters: Int,
     val isFirstChapterFree: Boolean = true,
+    val isFreeBatchEligible: Boolean = true,
+    val batchFeeBdt: Double = 250.0,
+    val promoBadgeBn: String = "নতুন ব্যাচে ভর্তি চলছে",
+    val promoBadgeEn: String = "New Batch Enrolling",
+    val promoHeadlineBn: String = "",
+    val promoHeadlineEn: String = "",
     val minMembersRequired: Int = 10,
     val chapters: List<ChapterItem>,
     val sourceAttribution: String = ""
@@ -637,6 +644,53 @@ data class OnlineSessionItem(
     val videoProvider: VideoProvider = VideoProvider.JITSI_IN_APP,
     val jitsiRoomName: String,
     val externalMeetingUrl: String
+)
+
+@Serializable
+data class FacilitatorAlarmItem(
+    val id: String,
+    val circleId: String? = null,
+    val senderId: String = "",
+    val senderName: String = "Mentor",
+    val title: String,
+    val message: String,
+    val isAlarm: Boolean = true,
+    val scheduledFor: String? = null,
+    val actionUrl: String = "",
+    val createdAt: String = ""
+)
+
+@Serializable
+data class LiveSessionFileItem(
+    val id: String,
+    val sessionId: String? = null,
+    val circleId: String,
+    val chapterNo: Int = 1,
+    val uploaderId: String? = null,
+    val uploaderName: String = "Member",
+    val fileName: String,
+    val fileUrl: String,
+    val fileType: String = "pdf",
+    val createdAt: String = ""
+)
+
+@Serializable
+data class PersonalStudyAlarmConfig(
+    val enabled: Boolean = false,
+    val hour: Int = 20,
+    val minute: Int = 30,
+    val label: String = "Daily Study Batch Reading"
+)
+
+data class BatchUnlockPrompt(
+    val circleId: String,
+    val circleName: String,
+    val bookTitle: String,
+    val inviteCode: String? = null,
+    val feeBdt: Double = 250.0,
+    val walletBalanceBdt: Double = 0.0,
+    val messageBn: String = "",
+    val messageEn: String = ""
 )
 
 @Serializable

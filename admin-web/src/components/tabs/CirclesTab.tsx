@@ -251,6 +251,13 @@ function CircleCard({
     }
   };
 
+  const [alarmOpen, setAlarmOpen] = useState(false);
+  const [alarmMode, setAlarmMode] = useState<"push" | "alarm">("alarm");
+  const [alarmTitle, setAlarmTitle] = useState("");
+  const [alarmMsg, setAlarmMsg] = useState("");
+  const [alarmWhen, setAlarmWhen] = useState("");
+  const [sendingAlarm, setSendingAlarm] = useState(false);
+
   const forceUnlockNext = async () => {
     setBusy(true);
     try {
@@ -265,6 +272,41 @@ function CircleCard({
       notify(friendlyError(e), "err");
     } finally {
       setBusy(false);
+    }
+  };
+
+  const sendPushOrAlarm = async () => {
+    if (!alarmMsg.trim()) {
+      notify("বার্তা লিখুন।", "err");
+      return;
+    }
+    setSendingAlarm(true);
+    try {
+      const isoWhen = alarmWhen ? new Date(alarmWhen).toISOString() : null;
+      const { error } = await server().rpc("send_facilitator_push_alarm_rpc", {
+        p_circle_id: c.id,
+        p_title:
+          alarmTitle.trim() ||
+          (alarmMode === "alarm" ? `⏰ ${c.name} — স্টাডি অ্যালার্ম` : `🔔 ${c.name} — ব্যাচ নোটিশ`),
+        p_message: alarmMsg.trim(),
+        p_is_alarm: alarmMode === "alarm",
+        p_scheduled_for: isoWhen,
+        p_action_url: c.default_meeting_url || "",
+      });
+      if (error) throw error;
+      notify(
+        alarmMode === "alarm"
+          ? `⏰ ${c.name} ব্যাচের সকল সদস্যের ফোনে পুশ অ্যালার্ম পাঠানো হয়েছে!`
+          : `🔔 ${c.name} ব্যাচে পুশ নোটিফিকেশন পাঠানো হয়েছে!`
+      );
+      setAlarmMsg("");
+      setAlarmTitle("");
+      setAlarmWhen("");
+      setAlarmOpen(false);
+    } catch (e) {
+      notify(friendlyError(e), "err");
+    } finally {
+      setSendingAlarm(false);
     }
   };
 
@@ -290,13 +332,13 @@ function CircleCard({
           {c.supervisor_assignment_type === "admin_assigned" && <span className="text-slate-500"> (অ্যাডমিন)</span>}
         </div>
         <div className="bg-slate-50 rounded-lg px-3 py-2">
-          ⭐ সার্কেল লিড: <strong>{c.circle_lead_id ? people[c.circle_lead_id] ?? "—" : "—"}</strong>
+          ⭐ ব্যাচ লিড: <strong>{c.circle_lead_id ? people[c.circle_lead_id] ?? "—" : "—"}</strong>
         </div>
         <div className="bg-slate-50 rounded-lg px-3 py-2">
           🎤 উপস্থাপক (অধ্যায় {c.current_group_chapter}): <strong>{presenterId ? people[presenterId] ?? "—" : "নির্ধারিত নয়"}</strong>
         </div>
         <div className="bg-slate-50 rounded-lg px-3 py-2">
-          🚀 উদ্যোক্তা: <strong>{people[c.created_by] ?? "—"}</strong>
+          🚀 স্টার্টার: <strong>{people[c.created_by] ?? "—"}</strong>
         </div>
       </div>
 
@@ -319,7 +361,7 @@ function CircleCard({
             <div className="absolute top-0 bottom-0 w-0.5 bg-slate-900/70" style={{ left: "80%" }} />
           </div>
           <p className="text-[11px] text-slate-600 mt-1">
-            📊 অধ্যায় {c.current_group_chapter} রিডিং প্র্যাকটিস: <strong>{practiceCompleted}/{members} জন ({cohortPct}% / ৮০%)</strong>
+            📊 ব্যাচ অধ্যায় {c.current_group_chapter} রিডিং প্র্যাকটিস: <strong>{practiceCompleted}/{members} জন ({cohortPct}% / ৮০%)</strong>
           </p>
         </div>
       </div>
@@ -353,7 +395,7 @@ function CircleCard({
         {canManageRoles && memberIds.length > 0 && (
           <>
             <div className="space-y-1">
-              <label className="text-[11px] font-semibold">⭐ সার্কেল লিড</label>
+              <label className="text-[11px] font-semibold">⭐ ব্যাচ লিড</label>
               <select value={lead} onChange={(e) => setLead(e.target.value)} className={`${inputCls} py-1.5 text-xs w-44`}>
                 <option value="">— নির্বাচন করুন —</option>
                 {memberIds.map((uid) => (
@@ -382,6 +424,9 @@ function CircleCard({
             <Btn variant="ghost" onClick={forceUnlockNext} busy={busy}>
               🔓 পরবর্তী অধ্যায় আনলক
             </Btn>
+            <Btn variant="ghost" onClick={() => setAlarmOpen((v) => !v)}>
+              ⏰ Push Alarm / Notice
+            </Btn>
           </>
         )}
         <a
@@ -393,6 +438,64 @@ function CircleCard({
           <Video className="w-3.5 h-3.5" /> লাইভ সেশনে যোগ দিন
         </a>
       </div>
+
+      {alarmOpen && (canAssign || canManageRoles) && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3.5 space-y-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="font-bold text-amber-950">
+              ⏰ ফ্যাসিলিটেটর / মেন্টর পুশ নোটিফিকেশন ও পুশ অ্যালার্ম ({c.name})
+            </p>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setAlarmMode("alarm")}
+                className={`px-2.5 py-1 rounded-lg font-bold cursor-pointer ${
+                  alarmMode === "alarm" ? "bg-amber-600 text-white" : "bg-white border border-amber-300 text-amber-900"
+                }`}
+              >
+                ⏰ Push Alarm (Ring)
+              </button>
+              <button
+                type="button"
+                onClick={() => setAlarmMode("push")}
+                className={`px-2.5 py-1 rounded-lg font-bold cursor-pointer ${
+                  alarmMode === "push" ? "bg-[#0F5132] text-white" : "bg-white border border-slate-300 text-slate-800"
+                }`}
+              >
+                🔔 Push Notification
+              </button>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+            <input
+              value={alarmTitle}
+              onChange={(e) => setAlarmTitle(e.target.value)}
+              placeholder={alarmMode === "alarm" ? "Alarm Title (e.g. Live Session Starting in 10m!)" : "Notification Title"}
+              className={`${inputCls} bg-white text-xs`}
+            />
+            <input
+              type="datetime-local"
+              value={alarmWhen}
+              onChange={(e) => setAlarmWhen(e.target.value)}
+              className={`${inputCls} bg-white text-xs`}
+              title="Optional scheduled alarm time (leave empty to ring immediately)"
+            />
+          </div>
+          <textarea
+            rows={2}
+            value={alarmMsg}
+            onChange={(e) => setAlarmMsg(e.target.value)}
+            placeholder="Write study reminder, reading target, or live session alarm message for all batch members..."
+            className={`${inputCls} bg-white text-xs`}
+          />
+          <div className="flex justify-end gap-2">
+            <Btn variant="ghost" onClick={() => setAlarmOpen(false)}>Cancel</Btn>
+            <Btn onClick={sendPushOrAlarm} busy={sendingAlarm}>
+              {alarmMode === "alarm" ? "⏰ Send Ringing Push Alarm" : "🔔 Send Push Notification"}
+            </Btn>
+          </div>
+        </div>
+      )}
     </Card>
   );
 }

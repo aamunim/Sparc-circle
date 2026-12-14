@@ -265,7 +265,7 @@ fun CircleDiscussionSection(
                     circle.circleLeadId == post.authorId -> "⭐ লিড"
                     presenterUserId == post.authorId -> "🎤 উপস্থাপক"
                     post.authorRole == "researcher" -> "🔬 গবেষক"
-                    else -> "🚀 উদ্যোক্তা"
+                    else -> "🚀 স্টার্টার"
                 }
                 val catTag = when (post.category) {
                     "question" -> "❓ প্রশ্ন"

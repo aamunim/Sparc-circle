@@ -1186,8 +1186,8 @@ private fun academicGuidelinesList(): List<GuidelineItem> = listOf(
     GuidelineItem(
         "১. দুই-স্তরের ইউজার রোল ও দায়িত্ব",
         "1. Two-Tier Roles & Responsibilities",
-        "গবেষক (বই পড়া ও অনুশীলনী), সার্কেল লিড (সেশন সমন্বয়ক), মেন্টর (উন্মুক্ত প্রশ্ন ও রাইটিং মূল্যায়ন) এবং অ্যাডমিন।",
-        "Researcher (reading & exercises), Circle Lead (session coordinator), Mentor (rubric grading & writing review), and Admin."
+        "গবেষক (বই পড়া ও অনুশীলনী), ব্যাচ লিড (সেশন সমন্বয়ক), মেন্টর (উন্মুক্ত প্রশ্ন ও রাইটিং মূল্যায়ন) এবং অ্যাডমিন।",
+        "Researcher (reading & exercises), Batch Lead (session coordinator), Mentor (rubric grading & writing review), and Admin."
     ),
     GuidelineItem(
         "২. পাঠ ও অনুশীলনের ধারাবাহিকতা",

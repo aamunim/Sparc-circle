@@ -35,6 +35,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -137,22 +138,34 @@ private fun cleanQuestionPromptBn(q: AssessmentQuestion): String {
     return text.ifBlank { q.promptEn }
 }
 
-private fun extractMatchingLeftItems(q: AssessmentQuestion): List<Pair<String, String>> {
-    val combined = "${q.promptEn}\n${q.promptBn}"
-    val matches = Regex("\\((\\d+)\\)\\s*([^(]+?)(?=\\s*\\(\\d+\\)|$)").findAll(combined)
+private fun parseNumberedItems(source: String): List<Pair<String, String>> {
+    if (source.isBlank()) return emptyList()
+    val matches = Regex("\\((\\d+)\\)\\s*([^(\\n|]+?)(?=\\s*\\(\\d+\\)|\\s*\\||\\n|$)").findAll(source)
     val seen = mutableSetOf<String>()
     val items = mutableListOf<Pair<String, String>>()
     for (m in matches) {
         val num = m.groupValues[1]
-        val lbl = m.groupValues[2].trim().trimEnd('.', ';', ',')
+        val lbl = m.groupValues[2].trim().trim('|').trim().trimEnd('.', ';', ',')
         if (num.isNotBlank() && lbl.isNotBlank() && seen.add(num)) {
             items += num to lbl
         }
     }
-    if (items.size >= 2) return items
-    val count = maxOf(q.options.size, q.maxMarks, 4)
-    return (1..count).map { idx -> idx.toString() to "বিষয় $idx (Item $idx)" }
+    return items
 }
+
+/** Returns (number, English label, Bengali label) — each language parsed independently. */
+private fun extractMatchingLeftItemsBilingual(q: AssessmentQuestion): List<Triple<String, String, String>> {
+    val en = parseNumberedItems(q.promptEn)
+    val bn = parseNumberedItems(q.promptBn).toMap()
+    if (en.size >= 2) return en.map { (n, l) -> Triple(n, l, bn[n].orEmpty().takeIf { it != l }.orEmpty()) }
+    val bnList = parseNumberedItems(q.promptBn)
+    if (bnList.size >= 2) return bnList.map { (n, l) -> Triple(n, l, "") }
+    val count = maxOf(q.options.size, q.maxMarks, 4)
+    return (1..count).map { idx -> Triple(idx.toString(), "Item $idx", "বিষয় $idx") }
+}
+
+private fun extractMatchingLeftItems(q: AssessmentQuestion): List<Pair<String, String>> =
+    extractMatchingLeftItemsBilingual(q).map { (n, en, _) -> n to en }
 
 private fun extractRightChoiceKey(opt: String, idx: Int): Pair<String, String> {
     val m = Regex("^\\(([a-zA-Z])\\)\\s*(.*)$").find(opt.trim())
@@ -369,6 +382,19 @@ fun AssessmentAndSessionScreen(
             session = sess,
             jitsiBaseUrl = jitsiBase,
             displayName = trContent(state.currentUser.name),
+            pdfFiles = state.liveSessionFiles.filter { it.circleId == circle.id && it.chapterNo == chapter.chapterNo },
+            onUploadPdfBytes = { fname, bytes ->
+                if (circle.id.isNotBlank()) {
+                    repository.uploadSessionSlidePdfAndSave(
+                        circleId = circle.id,
+                        chapterNo = chapter.chapterNo,
+                        fileName = fname,
+                        bytes = bytes,
+                        presenterUserId = sess.presenterUserId
+                    )
+                }
+            },
+            onOpenPdf = { url -> runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } },
             onDismiss = { activeJitsiSession = null }
         )
     }
@@ -687,8 +713,8 @@ private fun QuizAndCalibrationView(
                     ) {
                         Text(
                             tr(
-                                "📊 কোহর্ট গেট — অধ্যায় ${cohortGate.currentGroupChapter} (${cohortGate.completedMembers}/${cohortGate.totalMembers} জন)",
-                                "📊 Cohort Gate — Ch ${cohortGate.currentGroupChapter} (${cohortGate.completedMembers}/${cohortGate.totalMembers})"
+                                "📊 ব্যাচ গেট — অধ্যায় ${cohortGate.currentGroupChapter} (${cohortGate.completedMembers}/${cohortGate.totalMembers} জন)",
+                                "📊 Batch Gate — Ch ${cohortGate.currentGroupChapter} (${cohortGate.completedMembers}/${cohortGate.totalMembers})"
                             ),
                             fontWeight = FontWeight.Bold,
                             fontSize = 12.sp,
@@ -1952,11 +1978,15 @@ private fun TemplateExerciseQuestionCard(
             }
         }
 
-        // Bilingual Question Prompt (with live inline sentence pill for Fill-in-the-Blank)
+        // Bilingual Question Prompt — English first (dark, bold), Bengali translation second (muted)
+        val enPrompt = q.promptEn.trim()
+        val hasEn = enPrompt.isNotBlank()
+        val bnMuted = p.muted.copy(alpha = 0.78f)
         if (meta.key == "fill_blank") {
             val fillDisplay = currentAnswer.trim().ifBlank { tr(" [ শূন্যস্থান ] ", " [ blank ] ") }
-            val annotatedBn = buildAnnotatedString {
-                val parts = primaryBn.split(Regex("_{2,}"))
+            val lead = if (hasEn) enPrompt else primaryBn
+            val annotatedLead = buildAnnotatedString {
+                val parts = lead.split(Regex("_{2,}"))
                 parts.forEachIndexed { i, seg ->
                     append(seg)
                     if (i < parts.lastIndex) {
@@ -1972,18 +2002,23 @@ private fun TemplateExerciseQuestionCard(
                     }
                 }
             }
-            Text(annotatedBn, style = MaterialTheme.typography.titleMedium, color = p.text)
-            if (showEn) {
+            Text(annotatedLead, style = MaterialTheme.typography.titleMedium, color = p.text, fontWeight = FontWeight.Bold)
+            if (hasEn && showEn) {
                 Text(
-                    q.promptEn.replace(Regex("_{2,}"), "[ ${currentAnswer.trim().ifBlank { "____" }} ]"),
+                    primaryBn.replace(Regex("_{2,}"), "[ ${currentAnswer.trim().ifBlank { "____" }} ]"),
                     fontSize = 12.5.sp,
-                    color = p.muted
+                    color = bnMuted
                 )
             }
         } else {
-            Text(primaryBn, style = MaterialTheme.typography.titleMedium, color = p.text)
-            if (showEn) {
-                Text(q.promptEn, fontSize = 12.5.sp, color = p.muted)
+            Text(
+                if (hasEn) enPrompt else primaryBn,
+                style = MaterialTheme.typography.titleMedium,
+                color = p.text,
+                fontWeight = FontWeight.Bold
+            )
+            if (hasEn && showEn) {
+                Text(primaryBn, fontSize = 12.5.sp, color = bnMuted)
             }
         }
 
@@ -2055,123 +2090,124 @@ private fun TemplateExerciseQuestionCard(
             }
 
             "matching" -> {
-                val leftItems = remember(q.id, q.promptEn, q.promptBn) { extractMatchingLeftItems(q) }
+                val leftItemsBi = remember(q.id, q.promptEn, q.promptBn) { extractMatchingLeftItemsBilingual(q) }
+                val leftItems = remember(leftItemsBi) { leftItemsBi.map { it.first to it.second } }
                 val rightChoices = remember(q.id, q.options) {
                     (q.options.ifEmpty { listOf("(a)", "(b)", "(c)", "(d)") })
                         .mapIndexed { idx, s -> extractRightChoiceKey(s, idx) }
                 }
                 val pairMap = remember(currentAnswer) { parseMatchingMap(currentAnswer) }
+                val rowCount = maxOf(leftItemsBi.size, rightChoices.size)
 
-                // Right Column Visual Reference Cards
+                // 3-Column Cross-Matching Table: Column A | Match | Column B
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = p.primarySoft.copy(alpha = 0.55f),
-                    border = BorderStroke(1.dp, p.primary.copy(alpha = 0.35f)),
+                    color = p.card,
+                    border = BorderStroke(1.dp, p.border),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            tr("🔗 ডান কলাম (বিকল্পসমূহ):", "🔗 Column B (Choices):"),
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 11.5.sp,
-                            color = p.primary
-                        )
-                        rightChoices.forEach { (key, cleanTxt) ->
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Surface(shape = RoundedCornerShape(6.dp), color = p.primary) {
-                                    Text(
-                                        key.uppercase(),
-                                        color = Color.White,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        fontSize = 11.sp,
-                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                                    )
-                                }
-                                Text(cleanTxt, fontSize = 12.sp, color = p.text, fontWeight = FontWeight.Medium)
-                            }
-                        }
-                    }
-                }
-
-                // 2-Column Visual Connector Rows (1 -> C)
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    leftItems.forEach { (num, lbl) ->
-                        val pickedKey = pairMap[num].orEmpty()
-                        val matchedText = rightChoices.find { it.first == pickedKey }?.second
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = p.cardAlt,
-                            border = BorderStroke(1.dp, if (pickedKey.isNotBlank()) p.primary else p.border),
-                            modifier = Modifier.fillMaxWidth()
+                    Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(p.primarySoft, RoundedCornerShape(10.dp))
+                                .padding(vertical = 6.dp, horizontal = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(
-                                modifier = Modifier.padding(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            Text(tr("কলাম A", "Column A"), modifier = Modifier.weight(0.42f), fontWeight = FontWeight.ExtraBold, fontSize = 11.5.sp, color = p.primarySoftText)
+                            Text(tr("মিল", "Match"), modifier = Modifier.weight(0.16f), fontWeight = FontWeight.ExtraBold, fontSize = 11.5.sp, color = p.primarySoftText, textAlign = TextAlign.Center)
+                            Text(tr("কলাম B", "Column B"), modifier = Modifier.weight(0.42f), fontWeight = FontWeight.ExtraBold, fontSize = 11.5.sp, color = p.primarySoftText)
+                        }
+                        for (i in 0 until rowCount) {
+                            val left = leftItemsBi.getOrNull(i)
+                            val right = rightChoices.getOrNull(i)
+                            val pickedKey = left?.let { pairMap[it.first] }.orEmpty()
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(IntrinsicSize.Min),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                                // Column A cell
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (left != null) p.cardAlt else Color.Transparent,
+                                    border = if (left != null) BorderStroke(1.dp, if (pickedKey.isNotBlank()) p.primary else p.border) else null,
+                                    modifier = Modifier.weight(0.42f).fillMaxHeight()
                                 ) {
-                                    Text(
-                                        "($num) $lbl",
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 12.5.sp,
-                                        color = p.text,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    if (pickedKey.isNotBlank()) {
-                                        Surface(shape = RoundedCornerShape(50), color = Color(0xFFD1FAE5)) {
-                                            Text(
-                                                text = "$num → ${pickedKey.uppercase()}",
-                                                color = Color(0xFF065F46),
-                                                fontWeight = FontWeight.ExtraBold,
-                                                fontSize = 11.sp,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                            )
+                                    if (left != null) {
+                                        Column(modifier = Modifier.padding(8.dp)) {
+                                            Text("(${left.first}) ${left.second}", fontWeight = FontWeight.Bold, fontSize = 12.5.sp, color = p.text)
+                                            if (left.third.isNotBlank()) {
+                                                Text(left.third, fontSize = 11.sp, color = p.muted.copy(alpha = 0.78f))
+                                            }
                                         }
                                     }
                                 }
-                                if (!matchedText.isNullOrBlank()) {
-                                    Text(
-                                        "↳ (${pickedKey.uppercase()}) $matchedText",
-                                        fontSize = 11.5.sp,
-                                        color = p.primary,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    rightChoices.forEach { (rKey, _) ->
-                                        val active = pickedKey == rKey
+                                // Connector / picker cell
+                                Box(modifier = Modifier.weight(0.16f), contentAlignment = Alignment.Center) {
+                                    if (left != null) {
+                                        var menuOpen by remember(q.id, left.first) { mutableStateOf(false) }
                                         Surface(
-                                            shape = RoundedCornerShape(10.dp),
-                                            color = if (active) p.primary else p.card,
-                                            border = BorderStroke(1.dp, if (active) p.primary else p.border),
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .clickable(enabled = !isLocked) {
-                                                    val next = pairMap + (num to rKey)
-                                                    onAnswerChange(serializeMatchingMap(leftItems, next))
-                                                }
+                                            shape = RoundedCornerShape(50),
+                                            color = if (pickedKey.isNotBlank()) p.primary else p.card,
+                                            border = BorderStroke(1.dp, if (pickedKey.isNotBlank()) p.primary else p.border),
+                                            modifier = Modifier.clickable(enabled = !isLocked) { menuOpen = true }
                                         ) {
-                                            Box(
-                                                contentAlignment = Alignment.Center,
-                                                modifier = Modifier.padding(vertical = 8.dp)
-                                            ) {
-                                                Text(
-                                                    rKey.uppercase(),
-                                                    color = if (active) Color.White else p.text,
-                                                    fontWeight = FontWeight.ExtraBold,
-                                                    fontSize = 12.sp
+                                            Text(
+                                                if (pickedKey.isNotBlank()) "→ ${pickedKey.uppercase()}" else "→ ?",
+                                                color = if (pickedKey.isNotBlank()) Color.White else p.muted,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                fontSize = 12.sp,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                                            )
+                                        }
+                                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                            rightChoices.forEach { (rKey, rTxt) ->
+                                                DropdownMenuItem(
+                                                    text = { Text("${rKey.uppercase()}  ·  $rTxt", fontSize = 12.sp, maxLines = 2) },
+                                                    onClick = {
+                                                        val next = pairMap + (left.first to rKey)
+                                                        onAnswerChange(serializeMatchingMap(leftItems, next))
+                                                        menuOpen = false
+                                                    }
                                                 )
                                             }
                                         }
                                     }
                                 }
+                                // Column B cell
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (right != null) p.primarySoft.copy(alpha = 0.45f) else Color.Transparent,
+                                    border = if (right != null) BorderStroke(1.dp, p.primary.copy(alpha = 0.3f)) else null,
+                                    modifier = Modifier.weight(0.42f).fillMaxHeight()
+                                ) {
+                                    if (right != null) {
+                                        Row(modifier = Modifier.padding(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Surface(shape = RoundedCornerShape(6.dp), color = p.primary) {
+                                                Text(
+                                                    right.first.uppercase(),
+                                                    color = Color.White,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    fontSize = 11.sp,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                                )
+                                            }
+                                            Text(right.second, fontSize = 12.sp, color = p.text, fontWeight = FontWeight.Medium)
+                                        }
+                                    }
+                                }
                             }
+                        }
+                        if (pairMap.isNotEmpty()) {
+                            Text(
+                                tr("✅ আপনার মিল: ", "✅ Your pairs: ") + serializeMatchingMap(leftItems, pairMap).uppercase(),
+                                fontSize = 11.5.sp,
+                                color = p.primary,
+                                fontWeight = FontWeight.SemiBold
+                            )
                         }
                     }
                 }
@@ -2537,12 +2573,50 @@ private fun LiveSessionAndClinicView(
                     }
                 }
 
-                // Upload PDF or Paste Link (for managers, assigned presenter, or any circle member when unassigned)
+                // Upload PDF or Paste Link — open to every joined batch member (v5.2)
                 val canUploadSlide = circle.id.isNotBlank() && (
-                    canAssignPresenter ||
-                        mainSession.presenterUserId == null ||
-                        mainSession.presenterUserId == state.currentUser.id
+                    canAssignPresenter || state.currentUser.id in circle.memberIds
                     )
+                val sessionPdfs = state.liveSessionFiles.filter {
+                    it.circleId == circle.id && it.chapterNo == activeChapter.chapterNo
+                }
+                if (sessionPdfs.isNotEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = p.card,
+                        border = BorderStroke(1.dp, p.border),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                tr("📎 সেশনের PDF ফাইল (${sessionPdfs.size})", "📎 Session PDFs (${sessionPdfs.size})"),
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 12.5.sp,
+                                color = p.text
+                            )
+                            sessionPdfs.forEach { f ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("📄 ${f.fileName}", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = p.text, maxLines = 1)
+                                        Text(f.uploaderName, fontSize = 10.5.sp, color = p.muted)
+                                    }
+                                    TextButton(onClick = {
+                                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(f.fileUrl))) }
+                                    }) { Text(tr("দেখুন", "View"), fontSize = 11.5.sp, color = p.primary) }
+                                    if (f.uploaderId == state.currentUser.id || canAssignPresenter) {
+                                        TextButton(onClick = { repository.deleteLiveSessionPdf(f.id) }) {
+                                            Text(tr("মুছুন", "Delete"), fontSize = 11.5.sp, color = Color(0xFFB91C1C))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 if (canUploadSlide) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
@@ -2600,7 +2674,7 @@ private fun LiveSessionAndClinicView(
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
                             tr(
-                                "সার্কেল লিড / মেন্টর কন্ট্রোল — অধ্যায় ${activeChapter.chapterNo}-এর উপস্থাপক নির্বাচন করুন:",
+                                "ব্যাচ লিড / মেন্টর কন্ট্রোল — অধ্যায় ${activeChapter.chapterNo}-এর উপস্থাপক নির্বাচন করুন:",
                                 "Manager Control — Assign Ch ${activeChapter.chapterNo} Presenter:"
                             ),
                             fontSize = 11.sp,
@@ -2876,8 +2950,8 @@ private fun MentorGradingAndPeerBuddyView(
                         )
                         Text(
                             tr(
-                                "অধ্যায় ${chapter.chapterNo} • কোহর্টে জমা দিয়েছে: $submittedCount জন গবেষক",
-                                "Ch ${chapter.chapterNo} • Submitted in cohort: $submittedCount researcher(s)"
+                                "অধ্যায় ${chapter.chapterNo} • ব্যাচে জমা দিয়েছে: $submittedCount জন গবেষক",
+                                "Ch ${chapter.chapterNo} • Submitted in batch: $submittedCount researcher(s)"
                             ),
                             fontSize = 11.5.sp,
                             color = p.muted
@@ -3247,9 +3321,26 @@ private fun InAppJitsiVideoDialog(
     session: OnlineSessionItem,
     jitsiBaseUrl: String = "https://meet.jit.si",
     displayName: String,
+    pdfFiles: List<LiveSessionFileItem> = emptyList(),
+    onUploadPdfBytes: (String, ByteArray) -> Unit = { _, _ -> },
+    onOpenPdf: (String) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val p = LocalSparcPalette.current
+    val ctx0 = LocalContext.current
+    var pdfMenuOpen by remember { mutableStateOf(false) }
+    val roomPdfPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            val fname = runCatching {
+                ctx0.contentResolver.query(uri, null, null, null, null)?.use { c ->
+                    val idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                    if (c.moveToFirst() && idx >= 0) c.getString(idx) else null
+                }
+            }.getOrNull() ?: "Session_File.pdf"
+            val bytes = runCatching { ctx0.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+            if (bytes != null && bytes.isNotEmpty()) onUploadPdfBytes(fname, bytes)
+        }
+    }
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -3262,7 +3353,26 @@ private fun InAppJitsiVideoDialog(
                         .padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(trContent(session.title), style = MaterialTheme.typography.titleMedium, color = p.text, modifier = Modifier.weight(1f))
+                    Text(trContent(session.title), style = MaterialTheme.typography.titleMedium, color = p.text, modifier = Modifier.weight(1f), maxLines = 1)
+                    TextButton(onClick = { roomPdfPicker.launch(arrayOf("application/pdf")) }) {
+                        Text(tr("📤 PDF", "📤 PDF"), color = p.primary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+                    Box {
+                        TextButton(onClick = { pdfMenuOpen = true }, enabled = pdfFiles.isNotEmpty()) {
+                            Text("📎 ${pdfFiles.size}", color = if (pdfFiles.isNotEmpty()) p.primary else p.muted, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                        DropdownMenu(expanded = pdfMenuOpen, onDismissRequest = { pdfMenuOpen = false }) {
+                            pdfFiles.forEach { f ->
+                                DropdownMenuItem(
+                                    text = { Text("📄 ${f.fileName}", fontSize = 12.sp, maxLines = 1) },
+                                    onClick = {
+                                        pdfMenuOpen = false
+                                        onOpenPdf(f.fileUrl)
+                                    }
+                                )
+                            }
+                        }
+                    }
                     Button(
                         onClick = onDismiss,
                         colors = ButtonDefaults.buttonColors(containerColor = SparcCrimson)

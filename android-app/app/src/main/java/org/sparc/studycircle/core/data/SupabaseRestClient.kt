@@ -47,7 +47,10 @@ data class LiveWorkspaceSnapshot(
     val gamifiedRuns: List<GamifiedRunItem> = emptyList(),
     val quizDuels: List<QuizDuelItem> = emptyList(),
     val publicMemberChapterStages: Map<String, Map<Int, Map<String, ProgressStage>>> = emptyMap(),
-    val circleDiscussions: List<CircleDiscussionItem> = emptyList()
+    val circleDiscussions: List<CircleDiscussionItem> = emptyList(),
+    val facilitatorAlarms: List<FacilitatorAlarmItem> = emptyList(),
+    val liveSessionFiles: List<LiveSessionFileItem> = emptyList(),
+    val unlockedBookIds: Set<String> = emptySet()
 )
 
 class SupabaseRestClient(
@@ -552,10 +555,17 @@ class SupabaseRestClient(
                     subtitle = o["subtitle"]?.jsonPrimitive?.contentOrNull ?: "",
                     author = o["author"]?.jsonPrimitive?.contentOrNull ?: "",
                     category = o["category"]?.jsonPrimitive?.contentOrNull ?: "",
+                    coverUrl = o["cover_url"]?.jsonPrimitive?.contentOrNull ?: "",
                     pdfUrl = o["pdf_url"]?.jsonPrimitive?.contentOrNull ?: "",
                     physicalPriceBdt = o["physical_price_bdt"]?.jsonPrimitive?.doubleOrNull ?: 0.0,
                     totalChapters = o["total_chapters"]?.jsonPrimitive?.intOrNull ?: chList.size,
                     isFirstChapterFree = o["is_first_chapter_free"]?.jsonPrimitive?.booleanOrNull ?: true,
+                    isFreeBatchEligible = o["is_free_batch_eligible"]?.jsonPrimitive?.booleanOrNull ?: true,
+                    batchFeeBdt = o["batch_fee_bdt"]?.jsonPrimitive?.doubleOrNull ?: 250.0,
+                    promoBadgeBn = o["promo_badge_bn"]?.jsonPrimitive?.contentOrNull ?: "নতুন ব্যাচে ভর্তি চলছে",
+                    promoBadgeEn = o["promo_badge_en"]?.jsonPrimitive?.contentOrNull ?: "New Batch Enrolling",
+                    promoHeadlineBn = o["promo_headline_bn"]?.jsonPrimitive?.contentOrNull ?: "",
+                    promoHeadlineEn = o["promo_headline_en"]?.jsonPrimitive?.contentOrNull ?: "",
                     minMembersRequired = o["min_members_default"]?.jsonPrimitive?.intOrNull ?: 5,
                     chapters = chList,
                     sourceAttribution = o["source_attribution"]?.jsonPrimitive?.contentOrNull ?: ""
@@ -1067,6 +1077,59 @@ class SupabaseRestClient(
                 )
             }
 
+            val alarmsArr = bootArray("facilitator_alarms") {
+                runCatching { getJsonArray("facilitator_alarms?select=*&order=created_at.desc&limit=40") }
+                    .getOrElse { JsonArray(emptyList()) }
+            }
+            val liveAlarms = alarmsArr.mapNotNull { el ->
+                val o = el.jsonObject
+                val id = o["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                val sid = o["sender_id"]?.jsonPrimitive?.contentOrNull ?: ""
+                FacilitatorAlarmItem(
+                    id = id,
+                    circleId = o["circle_id"]?.let { v -> if (v is JsonNull) null else v.jsonPrimitive.contentOrNull },
+                    senderId = sid,
+                    senderName = profilesById[sid]?.name ?: "মেন্টর",
+                    title = o["title"]?.jsonPrimitive?.contentOrNull ?: "⏰ Study Batch Alarm",
+                    message = o["message"]?.jsonPrimitive?.contentOrNull ?: "",
+                    isAlarm = o["is_alarm"]?.jsonPrimitive?.booleanOrNull ?: true,
+                    scheduledFor = o["scheduled_for"]?.let { v -> if (v is JsonNull) null else v.jsonPrimitive.contentOrNull },
+                    actionUrl = o["action_url"]?.jsonPrimitive?.contentOrNull ?: "",
+                    createdAt = o["created_at"]?.jsonPrimitive?.contentOrNull ?: ""
+                )
+            }
+
+            val sessionFilesArr = bootArray("live_session_files") {
+                runCatching { getJsonArray("live_session_files?select=*&order=created_at.desc&limit=120") }
+                    .getOrElse { JsonArray(emptyList()) }
+            }
+            val liveSessionFiles = sessionFilesArr.mapNotNull { el ->
+                val o = el.jsonObject
+                val id = o["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                val cid = o["circle_id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                val uid = o["uploader_id"]?.let { v -> if (v is JsonNull) null else v.jsonPrimitive.contentOrNull }
+                LiveSessionFileItem(
+                    id = id,
+                    sessionId = o["session_id"]?.let { v -> if (v is JsonNull) null else v.jsonPrimitive.contentOrNull },
+                    circleId = cid,
+                    chapterNo = (o["chapter_no"]?.jsonPrimitive?.intOrNull ?: 1).coerceAtLeast(1),
+                    uploaderId = uid,
+                    uploaderName = uid?.let { profilesById[it]?.name } ?: "সদস্য",
+                    fileName = o["file_name"]?.jsonPrimitive?.contentOrNull ?: "Session_Slide.pdf",
+                    fileUrl = o["file_url"]?.jsonPrimitive?.contentOrNull ?: "",
+                    fileType = o["file_type"]?.jsonPrimitive?.contentOrNull ?: "pdf",
+                    createdAt = o["created_at"]?.jsonPrimitive?.contentOrNull ?: ""
+                )
+            }
+
+            val unlocksArr = bootArray("user_book_batch_unlocks") {
+                runCatching { getJsonArray("user_book_batch_unlocks?select=book_id&user_id=eq.${enc(myUid)}") }
+                    .getOrElse { JsonArray(emptyList()) }
+            }
+            val liveUnlockedBooks = unlocksArr.mapNotNull { el ->
+                el.jsonObject["book_id"]?.jsonPrimitive?.contentOrNull
+            }.toSet()
+
             LiveWorkspaceSnapshot(
                 me = meProfile,
                 peers = peerProfiles,
@@ -1094,7 +1157,10 @@ class SupabaseRestClient(
                 publicMemberChapterStages = publicMemberChapterStages.mapValues { (_, byCh) ->
                     byCh.mapValues { (_, byUid) -> byUid.toMap() }
                 },
-                circleDiscussions = liveDiscussions
+                circleDiscussions = liveDiscussions,
+                facilitatorAlarms = liveAlarms,
+                liveSessionFiles = liveSessionFiles,
+                unlockedBookIds = liveUnlockedBooks
             )
         }
     }
@@ -2504,6 +2570,100 @@ class SupabaseRestClient(
                 buildJsonObject {
                     put("p_post_id", postId)
                     put("p_action", action)
+                }
+            )
+            Unit
+        }
+    }
+
+    suspend fun sendFacilitatorPushAlarmRemote(
+        circleId: String?,
+        title: String,
+        message: String,
+        isAlarm: Boolean = true,
+        scheduledForIso: String? = null,
+        actionUrl: String = ""
+    ): Result<JsonObject> = withContext(Dispatchers.IO) {
+        runCatching {
+            check(hasAuthenticatedUser)
+            postRpc(
+                "send_facilitator_push_alarm_rpc",
+                buildJsonObject {
+                    if (!circleId.isNullOrBlank() && isUuid(circleId)) put("p_circle_id", circleId) else put("p_circle_id", JsonNull)
+                    put("p_title", title.trim())
+                    put("p_message", message.trim())
+                    put("p_is_alarm", isAlarm)
+                    if (!scheduledForIso.isNullOrBlank()) put("p_scheduled_for", scheduledForIso.trim()) else put("p_scheduled_for", JsonNull)
+                    put("p_action_url", actionUrl.trim())
+                }
+            ).jsonObject
+        }
+    }
+
+    suspend fun addLiveSessionPdfRemote(
+        circleId: String,
+        chapterNo: Int,
+        fileName: String,
+        fileUrl: String,
+        fileType: String = "pdf"
+    ): Result<JsonObject> = withContext(Dispatchers.IO) {
+        runCatching {
+            check(hasAuthenticatedUser && isUuid(circleId))
+            postRpc(
+                "add_live_session_pdf_rpc",
+                buildJsonObject {
+                    put("p_circle_id", circleId)
+                    put("p_chapter_no", chapterNo.coerceAtLeast(1))
+                    put("p_file_name", fileName.trim())
+                    put("p_file_url", fileUrl.trim())
+                    put("p_file_type", fileType)
+                }
+            ).jsonObject
+        }
+    }
+
+    suspend fun deleteLiveSessionPdfRemote(fileId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            check(hasAuthenticatedUser && isUuid(fileId))
+            postRpc(
+                "delete_live_session_pdf_rpc",
+                buildJsonObject { put("p_file_id", fileId) }
+            )
+            Unit
+        }
+    }
+
+    suspend fun joinOrUnlockBookBatchRemote(
+        circleId: String,
+        inviteCode: String? = null,
+        payFromWallet: Boolean = false
+    ): Result<JsonObject> = withContext(Dispatchers.IO) {
+        runCatching {
+            check(hasAuthenticatedUser && isUuid(circleId))
+            postRpc(
+                "join_or_unlock_book_batch_rpc",
+                buildJsonObject {
+                    put("p_circle_id", circleId)
+                    if (!inviteCode.isNullOrBlank()) put("p_invite_code", inviteCode.trim()) else put("p_invite_code", JsonNull)
+                    put("p_pay_from_wallet", payFromWallet)
+                }
+            ).jsonObject
+        }
+    }
+
+    suspend fun updateBookCoverRemote(
+        bookId: String,
+        coverUrl: String,
+        batchFeeBdt: Double? = null
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            check(hasAuthenticatedUser && isUuid(bookId))
+            postRpc(
+                "update_book_cover_and_promo_rpc",
+                buildJsonObject {
+                    put("p_book_id", bookId)
+                    put("p_cover_url", coverUrl.trim())
+                    if (batchFeeBdt != null) put("p_batch_fee_bdt", batchFeeBdt) else put("p_batch_fee_bdt", JsonNull)
                 }
             )
             Unit

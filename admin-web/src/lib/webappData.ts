@@ -131,8 +131,15 @@ export interface WebBook {
   subtitle: string;
   author: string;
   category: string;
+  coverUrl: string;
   pdfUrl: string;
   physicalPriceBdt: number;
+  batchFeeBdt: number;
+  isFreeBatchEligible: boolean;
+  promoBadgeBn: string;
+  promoBadgeEn: string;
+  promoHeadlineBn: string;
+  promoHeadlineEn: string;
   totalChapters: number;
   isFirstChapterFree: boolean;
   minMembersRequired: number;
@@ -395,6 +402,51 @@ export interface WebCohortGateStatus {
   pendingUserIds: string[];
 }
 
+export interface WebFacilitatorAlarm {
+  id: string;
+  circleId: string | null;
+  senderId: string;
+  senderName: string;
+  title: string;
+  message: string;
+  isAlarm: boolean;
+  scheduledFor: string | null;
+  actionUrl: string;
+  createdAt: string;
+}
+
+export interface WebLiveSessionFile {
+  id: string;
+  circleId: string;
+  chapterNo: number;
+  sessionId: string | null;
+  uploaderId: string | null;
+  uploaderName: string;
+  title: string;
+  fileName: string;
+  fileUrl: string;
+  fileSizeBytes: number;
+  createdAt: string;
+}
+
+export function buildFallbackBookCoverDataUri(title: string, author = "SPARC Edition", idx = 0): string {
+  const palettes = [
+    ["#0F3460", "#0A1C3A", "#F5B731"],
+    ["#0F5132", "#092E1E", "#6EE7B7"],
+    ["#312E81", "#181844", "#FBBF24"],
+  ];
+  const [top, bot, acc] = palettes[Math.abs(idx) % palettes.length];
+  const esc = (s: string) =>
+    s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  const words = (title || "SPARC Book").trim().split(/\s+/);
+  const l1 = esc(words.slice(0, 3).join(" ").slice(0, 22));
+  const l2 = esc(words.slice(3, 6).join(" ").slice(0, 22));
+  const l3 = esc(words.slice(6, 10).join(" ").slice(0, 22));
+  const auth = esc((author || "SPARC Academic").slice(0, 30));
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 260 372"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${top}"/><stop offset="100%" stop-color="${bot}"/></linearGradient></defs><rect width="260" height="372" fill="url(#g)"/><rect width="14" height="372" fill="#060c18" opacity="0.45"/><line x1="15" y1="0" x2="15" y2="372" stroke="#ffffff" stroke-opacity="0.35"/><rect x="16" y="0" width="244" height="8" fill="${acc}"/><rect x="28" y="24" width="132" height="18" rx="5" fill="${acc}"/><text x="35" y="37" font-family="sans-serif" font-size="9.5" font-weight="800" fill="#0f172a">STUDY BATCH EDITION</text><text x="28" y="76" font-family="Georgia,serif" font-size="19" font-weight="700" fill="#ffffff">${l1}</text><text x="28" y="102" font-family="Georgia,serif" font-size="19" font-weight="700" fill="#ffffff">${l2}</text><text x="28" y="128" font-family="Georgia,serif" font-size="19" font-weight="700" fill="#ffffff">${l3}</text><line x1="28" y1="146" x2="112" y2="146" stroke="${acc}" stroke-width="2"/><circle cx="136" cy="230" r="46" fill="none" stroke="${acc}" stroke-width="2" opacity="0.85"/><circle cx="136" cy="230" r="30" fill="none" stroke="#ffffff" stroke-width="1.5" opacity="0.65"/><rect x="16" y="312" width="244" height="60" fill="#0b1120"/><line x1="16" y1="312" x2="260" y2="312" stroke="${acc}" stroke-width="2"/><text x="28" y="335" font-family="sans-serif" font-size="11" font-weight="700" fill="#ffffff">${auth}</text><text x="28" y="354" font-family="sans-serif" font-size="9" font-weight="700" fill="${acc}">SPARC STUDY CIRCLE</text></svg>`;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
+
 export interface WebWorkspaceSnapshot {
   customization: WebCustomization;
   meProfile: WebProfile;
@@ -417,6 +469,9 @@ export interface WebWorkspaceSnapshot {
   bookOrders: WebBookOrder[];
   gamifiedRuns: WebGamifiedRun[];
   quizDuels: WebQuizDuel[];
+  facilitatorAlarms?: WebFacilitatorAlarm[];
+  liveSessionFiles?: WebLiveSessionFile[];
+  unlockedBookIds?: string[];
 }
 
 export function computeCircleChapterGate(
@@ -523,8 +578,8 @@ export const DEFAULT_CUSTOMIZATION: WebCustomization = {
   appTitle: "SPARC Study Circle",
   taglineBn: "বই পড়তে পড়তে লেখা শেখা — দলগত একাডেমিক পাঠ ও গবেষণা প্ল্যাটফর্ম",
   taglineEn: "Learn Scholarly Writing While Reading Together",
-  announcementBn: "নতুন কোহর্টে স্বাগতম! অধ্যায় ১ সবার জন্য ফ্রি — স্টাডি সার্কেলে যুক্ত হয়ে সহপাঠীদের সাথে পাঠ শুরু করুন।",
-  announcementEn: "Welcome to SPARC Study Circle! Chapter 1 is free for everyone.",
+  announcementBn: "নতুন ব্যাচে স্বাগতম! অধ্যায় ১ সবার জন্য ফ্রি — স্টাডি সার্কেলে যুক্ত হয়ে সহপাঠীদের সাথে পাঠ শুরু করুন।",
+  announcementEn: "Welcome to SPARC Study Circle! Your 1st book batch is free.",
   showAnnouncement: true,
   bkashNumber: "01700-000000",
   nagadNumber: "01800-000000",
@@ -542,8 +597,15 @@ const FALLBACK_GUEST_BOOK: WebBook = {
   subtitle: "বই পড়তে পড়তে একাডেমিক গবেষণা ও প্রবন্ধ লেখার ব্যবহারিক গাইড",
   author: "SPARC Academic Collective",
   category: "গবেষণা পদ্ধতি (Research Methodology)",
+  coverUrl: buildFallbackBookCoverDataUri("Research Methods Guide", "SPARC Academic Collective", 1),
   pdfUrl: "",
   physicalPriceBdt: 320,
+  batchFeeBdt: 250,
+  isFreeBatchEligible: true,
+  promoBadgeBn: "নতুন ব্যাচে ভর্তি চলছে",
+  promoBadgeEn: "New Batch Enrolling",
+  promoHeadlineBn: "সহপাঠী ও মেন্টরের সাথে নতুন বইয়ের স্টাডি ব্যাচে যুক্ত হোন।",
+  promoHeadlineEn: "Join this guided peer study batch with live mentor feedback.",
   totalChapters: 6,
   isFirstChapterFree: true,
   minMembersRequired: 5,
@@ -734,17 +796,37 @@ function mapBooksAndChapters(
 
   Object.values(chaptersByBook).forEach((arr) => arr.sort((a, b) => a.chapterNo - b.chapterNo));
 
-  return booksRaw.map((b) => {
+  return booksRaw.map((b, idx) => {
     const id = String(b.id ?? "");
     const chs = chaptersByBook[id] ?? [];
+    const title = String(b.title || "SPARC Book");
+    const author = String(b.author ?? "SPARC Author");
+    const rawCover = String(b.cover_url ?? "").trim();
+    const validCover =
+      rawCover && !rawCover.includes("storage.sparc.org.bd")
+        ? rawCover
+        : buildFallbackBookCoverDataUri(title, author, idx);
     return {
       id,
-      title: String(b.title || "SPARC Book"),
+      title,
       subtitle: String(b.subtitle ?? ""),
-      author: String(b.author ?? "SPARC Author"),
+      author,
       category: String(b.category ?? "একাডেমিক পাঠ"),
+      coverUrl: validCover,
       pdfUrl: String(b.pdf_url ?? ""),
       physicalPriceBdt: Number(b.physical_price_bdt ?? 0),
+      batchFeeBdt: Number(b.batch_fee_bdt ?? 250),
+      isFreeBatchEligible: b.is_free_batch_eligible !== false,
+      promoBadgeBn: String(b.promo_badge_bn || "নতুন ব্যাচে ভর্তি চলছে"),
+      promoBadgeEn: String(b.promo_badge_en || "New Batch Enrolling"),
+      promoHeadlineBn: String(
+        b.promo_headline_bn ||
+          "নতুন বইয়ের স্টাডি সার্কেল ব্যাচে যুক্ত হয়ে সহপাঠী ও মেন্টরের সাথে গবেষণা এগিয়ে নিন।"
+      ),
+      promoHeadlineEn: String(
+        b.promo_headline_en ||
+          "Join this guided book study batch to advance your research with peers and mentors."
+      ),
       totalChapters: Math.max(Number(b.total_chapters ?? chs.length), chs.length, 1),
       isFirstChapterFree: b.is_first_chapter_free !== false,
       minMembersRequired: Number(b.min_members_default ?? 5),
@@ -764,6 +846,18 @@ export function readCachedWebWorkspace(myUid: string): WebWorkspaceSnapshot | nu
     const parsed = JSON.parse(raw) as WebWorkspaceSnapshot;
     return {
       ...parsed,
+      books: Array.isArray(parsed.books)
+        ? parsed.books.map((bk, idx) => ({
+            ...bk,
+            coverUrl: bk.coverUrl || buildFallbackBookCoverDataUri(bk.title, bk.author, idx),
+            batchFeeBdt: typeof bk.batchFeeBdt === "number" ? bk.batchFeeBdt : 250,
+            isFreeBatchEligible: bk.isFreeBatchEligible !== false,
+            promoBadgeBn: bk.promoBadgeBn || "নতুন ব্যাচে ভর্তি চলছে",
+            promoBadgeEn: bk.promoBadgeEn || "New Batch Enrolling",
+            promoHeadlineBn: bk.promoHeadlineBn || "",
+            promoHeadlineEn: bk.promoHeadlineEn || "",
+          }))
+        : [],
       publicMemberChapterStages:
         parsed.publicMemberChapterStages && typeof parsed.publicMemberChapterStages === "object"
           ? parsed.publicMemberChapterStages
@@ -775,6 +869,9 @@ export function readCachedWebWorkspace(myUid: string): WebWorkspaceSnapshot | nu
       circleDiscussions: Array.isArray(parsed.circleDiscussions) ? parsed.circleDiscussions : [],
       gamifiedRuns: Array.isArray(parsed.gamifiedRuns) ? parsed.gamifiedRuns : [],
       quizDuels: Array.isArray(parsed.quizDuels) ? parsed.quizDuels : [],
+      facilitatorAlarms: Array.isArray(parsed.facilitatorAlarms) ? parsed.facilitatorAlarms : [],
+      liveSessionFiles: Array.isArray(parsed.liveSessionFiles) ? parsed.liveSessionFiles : [],
+      unlockedBookIds: Array.isArray(parsed.unlockedBookIds) ? parsed.unlockedBookIds : [],
     };
   } catch {
     return null;
@@ -900,6 +997,9 @@ interface RawBootstrapTables {
   physical_book_orders: Record<string, unknown>[];
   gamified_practice_runs?: Record<string, unknown>[];
   quiz_duels?: Record<string, unknown>[];
+  facilitator_alarms?: Record<string, unknown>[];
+  live_session_files?: Record<string, unknown>[];
+  user_book_batch_unlocks?: Record<string, unknown>[];
 }
 
 function buildSnapshotFromRawTables(raw: RawBootstrapTables, myUid: string): WebWorkspaceSnapshot {
@@ -1347,6 +1447,41 @@ function buildSnapshotFromRawTables(raw: RawBootstrapTables, myUid: string): Web
     };
   });
 
+  const facilitatorAlarms: WebFacilitatorAlarm[] = (raw.facilitator_alarms ?? []).map((fa) => ({
+    id: String(fa.id ?? ""),
+    circleId: fa.circle_id ? String(fa.circle_id) : null,
+    senderId: String(fa.sender_id ?? ""),
+    senderName: String(fa.sender_name || nameById[String(fa.sender_id ?? "")] || "Facilitator"),
+    title: String(fa.title || "Batch Alert"),
+    message: String(fa.message ?? ""),
+    isAlarm: Boolean(fa.is_alarm),
+    scheduledFor: fa.scheduled_for ? String(fa.scheduled_for) : null,
+    actionUrl: String(fa.action_url ?? ""),
+    createdAt: String(fa.created_at ?? ""),
+  }));
+
+  const liveSessionFiles: WebLiveSessionFile[] = (raw.live_session_files ?? []).map((f) => ({
+    id: String(f.id ?? ""),
+    circleId: String(f.circle_id ?? ""),
+    chapterNo: Math.max(1, Number(f.chapter_no ?? 1)),
+    sessionId: f.session_id ? String(f.session_id) : null,
+    uploaderId: f.uploader_id ? String(f.uploader_id) : null,
+    uploaderName: String(f.uploader_name || (f.uploader_id ? nameById[String(f.uploader_id)] : "") || "Presenter"),
+    title: String(f.title || f.file_name || "Session_Slide.pdf"),
+    fileName: String(f.file_name || "Session_Slide.pdf"),
+    fileUrl: String(f.file_url ?? ""),
+    fileSizeBytes: Number(f.file_size_bytes ?? 0),
+    createdAt: String(f.created_at ?? ""),
+  }));
+
+  const unlockedBookIds: string[] = Array.from(
+    new Set(
+      (raw.user_book_batch_unlocks ?? [])
+        .map((u) => String(u.book_id ?? ""))
+        .filter((bid) => bid.length > 0)
+    )
+  );
+
   return {
     customization,
     meProfile,
@@ -1369,6 +1504,9 @@ function buildSnapshotFromRawTables(raw: RawBootstrapTables, myUid: string): Web
     bookOrders,
     gamifiedRuns,
     quizDuels,
+    facilitatorAlarms,
+    liveSessionFiles,
+    unlockedBookIds,
   };
 }
 
@@ -1415,6 +1553,9 @@ export async function loadFullWebWorkspace(myUid: string): Promise<WebWorkspaceS
         physical_book_orders: asRows("physical_book_orders"),
         gamified_practice_runs: asRows("gamified_practice_runs"),
         quiz_duels: asRows("quiz_duels"),
+        facilitator_alarms: asRows("facilitator_alarms"),
+        live_session_files: asRows("live_session_files"),
+        user_book_batch_unlocks: asRows("user_book_batch_unlocks"),
       },
       myUid
     );
@@ -1524,4 +1665,76 @@ export async function saveSingleQuestionAnswer(params: {
   });
   if (error) throw error;
 }
+
+export async function sendFacilitatorPushAlarm(params: {
+  circleId: string | null;
+  title: string;
+  message: string;
+  isAlarm: boolean;
+  scheduledFor?: string | null;
+  actionUrl?: string;
+}): Promise<void> {
+  const { error } = await server().rpc("send_facilitator_push_alarm_rpc", {
+    p_circle_id: params.circleId || null,
+    p_title: params.title,
+    p_message: params.message,
+    p_is_alarm: params.isAlarm,
+    p_scheduled_for: params.scheduledFor || null,
+    p_action_url: params.actionUrl || "",
+  });
+  if (error) throw error;
+}
+
+export async function addLiveSessionPdf(params: {
+  circleId: string;
+  chapterNo: number;
+  title: string;
+  fileName: string;
+  fileUrl: string;
+  fileSizeBytes?: number;
+}): Promise<void> {
+  const { error } = await server().rpc("add_live_session_pdf_rpc", {
+    p_circle_id: params.circleId,
+    p_chapter_no: params.chapterNo,
+    p_title: params.title,
+    p_file_name: params.fileName,
+    p_file_url: params.fileUrl,
+    p_file_size_bytes: params.fileSizeBytes ?? 0,
+  });
+  if (error) throw error;
+}
+
+export async function deleteLiveSessionPdf(fileId: string): Promise<void> {
+  const { error } = await server().rpc("delete_live_session_pdf_rpc", {
+    p_file_id: fileId,
+  });
+  if (error) throw error;
+}
+
+export interface JoinOrUnlockBatchResult {
+  joined: boolean;
+  requires_unlock?: boolean;
+  insufficient_balance?: boolean;
+  invalid_invite_code?: boolean;
+  fee_bdt?: number;
+  wallet_balance_bdt?: number;
+  unlock_source?: string;
+  message_bn?: string;
+  message_en?: string;
+}
+
+export async function joinOrUnlockBookBatch(params: {
+  circleId: string;
+  inviteCode?: string | null;
+  payFromWallet?: boolean;
+}): Promise<JoinOrUnlockBatchResult> {
+  const { data, error } = await server().rpc("join_or_unlock_book_batch_rpc", {
+    p_circle_id: params.circleId,
+    p_invite_code: params.inviteCode || null,
+    p_pay_from_wallet: Boolean(params.payFromWallet),
+  });
+  if (error) throw error;
+  return (data ?? { joined: false }) as JoinOrUnlockBatchResult;
+}
+
 

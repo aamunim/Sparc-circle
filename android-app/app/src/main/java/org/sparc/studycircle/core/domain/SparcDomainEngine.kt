@@ -116,7 +116,9 @@ object SparcDomainEngine {
         coAuthorUserIds: Set<String> = emptySet(),
         peerBuddyUserIds: Set<String> = emptySet()
     ): List<ActivityRoleBadge> = buildList {
-        if (activeCircle?.initiatorId == userId || earnedBadges.any { it.contains("Initiator", ignoreCase = true) }) {
+        if (activeCircle?.initiatorId == userId ||
+            earnedBadges.any { it.contains("Starter", ignoreCase = true) || it.contains("Initiator", ignoreCase = true) }
+        ) {
             add(ActivityRoleBadge.CIRCLE_INITIATOR)
         }
         if (activeCircle?.circleLeadId == userId) {
@@ -148,26 +150,35 @@ object SparcDomainEngine {
         presetMessage: String,
         existingPokesToday: List<PokeItem>,
         currentHour24Dhaka: Int,
-        isReceiverMuted: Boolean
+        isReceiverMuted: Boolean,
+        allowAnyPeerAndCustomMessage: Boolean = false
     ): PokeValidationResult {
         if (senderId == receiverId) {
             return PokeValidationResult.Blocked("নিজেকে Poke পাঠানো যাবে না।")
         }
-        if (presetMessage !in PRESET_POKE_MESSAGES) {
-            return PokeValidationResult.Blocked("শুধুমাত্র নির্ধারিত উৎসাহমূলক বার্তা পাঠানো যাবে।")
+        if (presetMessage.trim().isEmpty()) {
+            return PokeValidationResult.Blocked("একটি উৎসাহমূলক বার্তা লিখুন বা বেছে নিন।")
         }
-        if (receiverStage.step >= ProgressStage.EXERCISES_SUBMITTED.step) {
-            return PokeValidationResult.Blocked("এই সদস্য ইতোমধ্যে অনুশীলনী জমা দিয়েছেন।")
+        if (!allowAnyPeerAndCustomMessage) {
+            if (presetMessage !in PRESET_POKE_MESSAGES) {
+                return PokeValidationResult.Blocked("শুধুমাত্র নির্ধারিত উৎসাহমূলক বার্তা পাঠানো যাবে।")
+            }
+            if (receiverStage.step >= ProgressStage.EXERCISES_SUBMITTED.step) {
+                return PokeValidationResult.Blocked("এই সদস্য ইতোমধ্যে অনুশীলনী জমা দিয়েছেন।")
+            }
         }
+        val maxDailyPokes = if (allowAnyPeerAndCustomMessage) 10 else 3
         val senderCountToday = existingPokesToday.count { it.senderId == senderId }
-        if (senderCountToday >= 3) {
-            return PokeValidationResult.Blocked("আপনি আজ সর্বোচ্চ ৩টি Poke পাঠিয়ে ফেলেছেন।")
+        if (senderCountToday >= maxDailyPokes) {
+            return PokeValidationResult.Blocked("আপনি আজকের সর্বোচ্চ Poke সীমা ($maxDailyPokes টি) পূর্ণ করেছেন।")
         }
-        val alreadyPokedSamePerson = existingPokesToday.any {
-            it.senderId == senderId && it.receiverId == receiverId
-        }
-        if (alreadyPokedSamePerson) {
-            return PokeValidationResult.Blocked("একজন সদস্যকে দিনে সর্বোচ্চ ১টি Poke পাঠানো যায়।")
+        if (!allowAnyPeerAndCustomMessage) {
+            val alreadyPokedSamePerson = existingPokesToday.any {
+                it.senderId == senderId && it.receiverId == receiverId
+            }
+            if (alreadyPokedSamePerson) {
+                return PokeValidationResult.Blocked("একজন সদস্যকে দিনে সর্বোচ্চ ১টি Poke পাঠানো যায়।")
+            }
         }
 
         val receiverInstantCount = existingPokesToday.count {

@@ -542,6 +542,8 @@ fun SparcV5HeroCard(
     progressFraction: Float? = null,
     ctaText: String,
     onCtaClick: () -> Unit,
+    coverUrl: String? = null,
+    coverAuthor: String = "",
     modifier: Modifier = Modifier
 ) {
     val p = LocalSparcPalette.current
@@ -553,32 +555,53 @@ fun SparcV5HeroCard(
     ) {
         Column(
             modifier = Modifier.padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            if (!eyebrow.isNullOrBlank()) {
-                Text(
-                    text = eyebrow.uppercase(),
-                    color = Color.White.copy(alpha = 0.78f),
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 0.6.sp
-                )
-            }
-            Text(
-                text = title,
-                color = Color.White,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold,
-                lineHeight = 24.sp
-            )
-            if (!subtitle.isNullOrBlank()) {
-                Text(
-                    text = subtitle,
-                    color = Color.White.copy(alpha = 0.85f),
-                    fontSize = 13.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (coverUrl != null) {
+                    SparcBookCoverImage(
+                        coverUrl = coverUrl,
+                        title = title,
+                        author = coverAuthor,
+                        width = 66.dp,
+                        height = 94.dp,
+                        cornerRadius = 10.dp
+                    )
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (!eyebrow.isNullOrBlank()) {
+                        Text(
+                            text = eyebrow.uppercase(),
+                            color = Color.White.copy(alpha = 0.78f),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.6.sp
+                        )
+                    }
+                    Text(
+                        text = title,
+                        color = Color.White,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        lineHeight = 23.sp
+                    )
+                    if (!subtitle.isNullOrBlank()) {
+                        Text(
+                            text = subtitle,
+                            color = Color.White.copy(alpha = 0.85f),
+                            fontSize = 12.5.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
             if (progressFraction != null) {
                 LinearProgressIndicator(
@@ -591,7 +614,6 @@ fun SparcV5HeroCard(
                     trackColor = Color.White.copy(alpha = 0.22f)
                 )
             }
-            Spacer(Modifier.height(2.dp))
             Button(
                 onClick = onCtaClick,
                 shape = RoundedCornerShape(14.dp),
@@ -743,5 +765,146 @@ fun SparcThemeModeSelector(
         selectedIndex = selectedIdx,
         onSelect = { idx -> onSelectMode(options[idx].first) }
     )
+}
+
+private val BookCoverBitmapCache = LruCache<String, ImageBitmap>(40)
+
+@Composable
+fun SparcBookCoverImage(
+    coverUrl: String,
+    title: String,
+    author: String = "",
+    width: Dp = 74.dp,
+    height: Dp = 104.dp,
+    cornerRadius: Dp = 12.dp,
+    modifier: Modifier = Modifier
+) {
+    val p = LocalSparcPalette.current
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val cacheKey = remember(coverUrl) { coverUrl.trim() }
+
+    var bitmapState by remember(cacheKey) {
+        mutableStateOf(if (cacheKey.isNotBlank()) BookCoverBitmapCache.get(cacheKey) else null)
+    }
+
+    LaunchedEffect(cacheKey) {
+        if (cacheKey.isNotBlank() && bitmapState == null) {
+            val loaded = withContext(Dispatchers.IO) {
+                runCatching {
+                    val bytes: ByteArray? = when {
+                        cacheKey.startsWith("data:image/", ignoreCase = true) && cacheKey.contains(";base64,") -> {
+                            val b64 = cacheKey.substringAfter(";base64,")
+                            android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                        }
+                        cacheKey.startsWith("http://", ignoreCase = true) ||
+                            cacheKey.startsWith("https://", ignoreCase = true) -> {
+                            val dir = File(context.cacheDir, "book_covers").apply { mkdirs() }
+                            val diskFile = File(dir, "cover_${cacheKey.hashCode().toUInt()}.img")
+                            if (diskFile.exists() && diskFile.length() > 128L) {
+                                diskFile.readBytes()
+                            } else {
+                                val downloaded = URL(cacheKey).openConnection().apply {
+                                    connectTimeout = 6000
+                                    readTimeout = 8000
+                                }.getInputStream().use { it.readBytes() }
+                                if (downloaded.size > 128) {
+                                    runCatching { diskFile.writeBytes(downloaded) }
+                                }
+                                downloaded
+                            }
+                        }
+                        else -> File(cacheKey).takeIf { it.exists() }?.readBytes()
+                    }
+                    bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }
+                }.getOrNull()
+            }
+            if (loaded != null) {
+                BookCoverBitmapCache.put(cacheKey, loaded)
+                bitmapState = loaded
+            }
+        }
+    }
+
+    val shape = RoundedCornerShape(cornerRadius)
+    Surface(
+        modifier = modifier
+            .width(width)
+            .height(height),
+        shape = shape,
+        shadowElevation = 3.dp,
+        border = BorderStroke(0.8.dp, p.border)
+    ) {
+        val bmp = bitmapState
+        if (bmp != null) {
+            Image(
+                bitmap = bmp,
+                contentDescription = title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            // Crisp scholarly book jacket fallback with left spine crease, title & author
+            val paletteChoices = listOf(
+                androidx.compose.ui.graphics.Brush.linearGradient(
+                    listOf(Color(0xFF0F5132), Color(0xFF064E3B))
+                ),
+                androidx.compose.ui.graphics.Brush.linearGradient(
+                    listOf(Color(0xFF1E3A8A), Color(0xFF1E293B))
+                ),
+                androidx.compose.ui.graphics.Brush.linearGradient(
+                    listOf(Color(0xFF7C2D12), Color(0xFF451A03))
+                ),
+                androidx.compose.ui.graphics.Brush.linearGradient(
+                    listOf(Color(0xFF4C1D95), Color(0xFF1E1B4B))
+                )
+            )
+            val jacketBrush = paletteChoices[(title.hashCode() and 0x7FFFFFFF) % paletteChoices.size]
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(jacketBrush)
+            ) {
+                // Book spine highlight strip
+                Box(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .width(6.dp)
+                        .background(Color.White.copy(alpha = 0.16f))
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(start = 10.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
+                    verticalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "SPARC",
+                        color = Color(0xFFFCD34D),
+                        fontSize = 7.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 1.sp
+                    )
+                    Text(
+                        text = title,
+                        color = Color.White,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        lineHeight = 11.5.sp,
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (author.isNotBlank()) {
+                        Text(
+                            text = author,
+                            color = Color.White.copy(alpha = 0.8f),
+                            fontSize = 7.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
 

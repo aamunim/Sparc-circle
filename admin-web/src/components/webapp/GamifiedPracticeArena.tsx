@@ -1005,10 +1005,10 @@ export default function GamifiedPracticeArena({
               </div>
 
               <p className="text-base font-extrabold text-slate-900 leading-relaxed">
-                {currentQ.prompt_bn}
+                {currentQ.prompt_en || currentQ.prompt_bn}
               </p>
-              {currentQ.prompt_en && currentQ.prompt_en !== currentQ.prompt_bn && (
-                <p className="text-xs text-slate-500">{currentQ.prompt_en}</p>
+              {currentQ.prompt_en && currentQ.prompt_bn && currentQ.prompt_en !== currentQ.prompt_bn && (
+                <p className="text-xs font-normal text-slate-400 leading-relaxed">{currentQ.prompt_bn}</p>
               )}
 
               {hintBanner && (
@@ -1306,8 +1306,8 @@ export default function GamifiedPracticeArena({
           <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
             <span>
               {coopStats.pct >= 100
-                ? "🏅 অভিনন্দন! এই সপ্তাহের সার্কেল কোহর্ট শিল্ড অর্জিত হয়েছে!"
-                : "পুরো সার্কেলের সদস্যরা মিলে আর্কেড অনুশীলন করলে যৌথ কোহর্ট শিল্ড আনলক হবে।"}
+                ? "🏅 অভিনন্দন! এই সপ্তাহের স্টাডি ব্যাচ শিল্ড অর্জিত হয়েছে!"
+                : "পুরো ব্যাচের সদস্যরা মিলে আর্কেড অনুশীলন করলে যৌথ ব্যাচ শিল্ড আনলক হবে।"}
             </span>
             {coopStats.topContributors.length > 0 && (
               <span className="font-semibold text-slate-800">

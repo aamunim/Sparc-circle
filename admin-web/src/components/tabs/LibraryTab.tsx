@@ -14,6 +14,7 @@ import {
   WordCue,
 } from "@/lib/wordSync";
 import { Btn, Card, Drawer, Empty, ErrorBox, Loading, Pill, SectionTitle, inputCls } from "@/components/ui";
+import { buildFallbackBookCoverDataUri } from "@/lib/webappData";
 import ExcelBookImporter from "@/components/tabs/ExcelBookImporter";
 import QuizPublishConsoleCard from "@/components/tabs/QuizPublishConsoleCard";
 import type { TabProps } from "@/components/SparcAdminPortal";
@@ -23,6 +24,12 @@ interface BookRow {
   title: string;
   author: string;
   category: string;
+  cover_url?: string | null;
+  batch_fee_bdt?: number | null;
+  promo_badge_bn?: string | null;
+  promo_badge_en?: string | null;
+  promo_headline_bn?: string | null;
+  promo_headline_en?: string | null;
   total_chapters: number;
   is_first_chapter_free: boolean;
   min_members_default: number;
@@ -104,7 +111,7 @@ export default function LibraryTab({ me, notify }: TabProps) {
       const sb = server();
       const { data: bs, error: be } = await sb
         .from("books")
-        .select("id,title,author,category,total_chapters,is_first_chapter_free,min_members_default,physical_price_bdt,pdf_url,source_attribution")
+        .select("*")
         .order("created_at", { ascending: false });
       if (be) throw be;
       const list = (bs ?? []) as BookRow[];
@@ -373,25 +380,38 @@ export default function LibraryTab({ me, notify }: TabProps) {
           )}
 
           <div className="space-y-4">
-            {books.map((b) => {
+            {books.map((b, bIdx) => {
               const bookChs = chapters[b.id] ?? [];
               const nextChapterNo = bookChs.reduce((mx, c) => Math.max(mx, c.chapter_no), 0) + 1;
+              const rawCover = (b.cover_url ?? "").trim();
+              const coverSrc =
+                rawCover && !rawCover.includes("storage.sparc.org.bd")
+                  ? rawCover
+                  : buildFallbackBookCoverDataUri(b.title, b.author, bIdx);
 
               return (
                 <Card key={b.id} className="space-y-3">
                   <div className="flex flex-wrap justify-between items-start gap-3">
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="font-bold text-base text-slate-900">{b.title}</h3>
-                        {b.is_first_chapter_free && <Pill tone="green">১ম অধ্যায় ফ্রি</Pill>}
-                        <Pill tone="blue">মোট {bookChs.length || b.total_chapters} টি অধ্যায়</Pill>
+                    <div className="flex items-start gap-3.5 min-w-0">
+                      <img
+                        src={coverSrc}
+                        alt={b.title}
+                        className="w-16 h-24 rounded-xl object-cover border border-slate-200 shadow-xs shrink-0 bg-slate-100"
+                      />
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h3 className="font-bold text-base text-slate-900">{b.title}</h3>
+                          {b.is_first_chapter_free && <Pill tone="green">১ম অধ্যায় ফ্রি</Pill>}
+                          <Pill tone="blue">মোট {bookChs.length || b.total_chapters} টি অধ্যায়</Pill>
+                          <Pill tone="amber">২য়+ ব্যাচ ফি: ৳{Number(b.batch_fee_bdt ?? 250).toFixed(0)}</Pill>
+                        </div>
+                        <p className="text-xs text-slate-600 mt-0.5">
+                          লেখক: {b.author} • ক্যাটাগরি: {b.category} • হার্ডকপি: ৳{Number(b.physical_price_bdt).toFixed(0)} • ন্যূনতম সদস্য: {b.min_members_default}
+                        </p>
+                        {b.source_attribution && (
+                          <p className="text-[11px] text-slate-500 mt-0.5">সূত্র/অনুমতি: {b.source_attribution}</p>
+                        )}
                       </div>
-                      <p className="text-xs text-slate-600 mt-0.5">
-                        লেখক: {b.author} • ক্যাটাগরি: {b.category} • হার্ডকপি: ৳{Number(b.physical_price_bdt).toFixed(0)} • ন্যূনতম সদস্য: {b.min_members_default}
-                      </p>
-                      {b.source_attribution && (
-                        <p className="text-[11px] text-slate-500 mt-0.5">সূত্র/অনুমতি: {b.source_attribution}</p>
-                      )}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
@@ -1635,9 +1655,16 @@ function EditBookModal({
   const [author, setAuthor] = useState(book.author);
   const [category, setCategory] = useState(book.category);
   const [price, setPrice] = useState(Number(book.physical_price_bdt) || 0);
+  const [batchFee, setBatchFee] = useState(Number(book.batch_fee_bdt ?? 250));
   const [firstFree, setFirstFree] = useState(book.is_first_chapter_free);
   const [minMembers, setMinMembers] = useState(book.min_members_default || 10);
   const [attribution, setAttribution] = useState(book.source_attribution ?? "");
+  const [coverUrlInput, setCoverUrlInput] = useState(
+    book.cover_url && !book.cover_url.startsWith("data:") ? book.cover_url : ""
+  );
+  const [newCover, setNewCover] = useState<File | null>(null);
+  const [promoBadgeBn, setPromoBadgeBn] = useState(book.promo_badge_bn ?? "নতুন ব্যাচে ভর্তি চলছে");
+  const [promoHeadlineBn, setPromoHeadlineBn] = useState(book.promo_headline_bn ?? "");
   const [newPdf, setNewPdf] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -1648,6 +1675,10 @@ function EditBookModal({
       let pdfUrl: string | null = null;
       if (newPdf) {
         pdfUrl = await uploadStorageFile("sparc-books", "pdfs", newPdf);
+      }
+      let coverUrl: string | null = coverUrlInput.trim() || null;
+      if (newCover) {
+        coverUrl = await uploadStorageFile("sparc-books", "covers", newCover);
       }
       const { error } = await server().rpc("update_book_metadata_admin_rpc", {
         p_book_id: book.id,
@@ -1661,7 +1692,20 @@ function EditBookModal({
         p_source_attribution: attribution.trim(),
       });
       if (error) throw error;
-      notify("✓ বইয়ের তথ্য আপডেট হয়েছে!");
+
+      const { error: promoErr } = await server().rpc("update_book_cover_and_promo_rpc", {
+        p_book_id: book.id,
+        p_cover_url: coverUrl,
+        p_batch_fee_bdt: batchFee,
+        p_is_free_batch_eligible: true,
+        p_promo_badge_bn: promoBadgeBn.trim(),
+        p_promo_badge_en: null,
+        p_promo_headline_bn: promoHeadlineBn.trim(),
+        p_promo_headline_en: null,
+      });
+      if (promoErr) throw promoErr;
+
+      notify("✓ বইয়ের তথ্য, কভার ছবি ও প্রমো সেটিংস আপডেট হয়েছে!");
       onSaved();
     } catch (er) {
       notify(friendlyError(er), "err");
@@ -1671,9 +1715,9 @@ function EditBookModal({
   };
 
   return (
-    <div className="fixed inset-0 z-40 bg-black/50 flex items-center justify-center p-4">
-      <div className="bg-white rounded-2xl max-w-lg w-full p-5 space-y-3 shadow-xl">
-        <h3 className="text-base font-bold">✏️ বইয়ের তথ্য সম্পাদনা</h3>
+    <div className="fixed inset-0 z-40 bg-black/50 flex items-center justify-center p-4 overflow-y-auto">
+      <div className="bg-white rounded-2xl max-w-lg w-full p-5 space-y-3 shadow-xl my-6">
+        <h3 className="text-base font-bold">✏️ বইয়ের তথ্য, কভার ছবি ও ব্যাচ প্রমো সম্পাদনা</h3>
         <form onSubmit={save} className="space-y-3 text-xs">
           <div>
             <label className="font-semibold">বইয়ের শিরোনাম</label>
@@ -1693,9 +1737,41 @@ function EditBookModal({
               <input type="number" min={0} value={price} onChange={(e) => setPrice(Number(e.target.value) || 0)} className={inputCls} />
             </div>
             <div>
+              <label className="font-semibold">২য়+ বইয়ের ব্যাচ ফি (৳, ১ম বই ফ্রি)</label>
+              <input type="number" min={0} value={batchFee} onChange={(e) => setBatchFee(Math.max(0, Number(e.target.value) || 0))} className={inputCls} />
+            </div>
+            <div>
               <label className="font-semibold">ন্যূনতম সদস্যসংখ্যা</label>
               <input type="number" min={2} value={minMembers} onChange={(e) => setMinMembers(Math.max(2, Number(e.target.value) || 10))} className={inputCls} />
             </div>
+            <div>
+              <label className="font-semibold">প্রমো ব্যাজ (স্লাইডার/পপ-আপ)</label>
+              <input value={promoBadgeBn} onChange={(e) => setPromoBadgeBn(e.target.value)} className={inputCls} />
+            </div>
+          </div>
+          <div>
+            <label className="font-semibold">🖼️ বইয়ের কভার ছবি আপলোড (JPG / PNG / WebP)</label>
+            <input
+              type="file"
+              accept="image/*"
+              onChange={(e) => setNewCover(e.target.files?.[0] ?? null)}
+              className="mt-1 block w-full text-xs"
+            />
+            <input
+              value={coverUrlInput}
+              onChange={(e) => setCoverUrlInput(e.target.value)}
+              placeholder="অথবা কভার ছবির লিংক দিন (https://...)"
+              className={`${inputCls} mt-1.5`}
+            />
+          </div>
+          <div>
+            <label className="font-semibold">📢 প্রমো হেডলাইন (অন্য বইয়ের গবেষকদের আকৃষ্ট করার বার্তা)</label>
+            <input
+              value={promoHeadlineBn}
+              onChange={(e) => setPromoHeadlineBn(e.target.value)}
+              placeholder="যেমন: নতুন ব্যাচে যুক্ত হয়ে মেন্টরের তত্ত্বাবধানে গবেষণা এগিয়ে নিন..."
+              className={inputCls}
+            />
           </div>
           <div>
             <label className="font-semibold">নতুন মূল PDF প্রতিস্থাপন (ঐচ্ছিক)</label>

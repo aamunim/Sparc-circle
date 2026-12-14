@@ -31,6 +31,7 @@ import {
   saveBrowserServerConfig,
 } from "@/lib/server";
 import { DEFAULT_LANG, loadLang, saveLang, useThemePref } from "@/lib/theme";
+import { AdminI18nContainer, translateAdminTextToEnglish } from "@/lib/adminI18n";
 import type { AppLang } from "@/lib/webappData";
 import { Btn, Drawer, inputCls, Loading, SegmentedPills } from "@/components/ui";
 import OverviewTab from "@/components/tabs/OverviewTab";
@@ -56,6 +57,7 @@ export type TabKey =
 export interface TabProps {
   me: PortalMe;
   notify: (msg: string, tone?: "ok" | "err") => void;
+  lang?: AppLang;
 }
 
 const TABS: {
@@ -68,7 +70,7 @@ const TABS: {
 }[] = [
   { key: "overview", group: "overview", en: "Overview", bn: "সারসংক্ষেপ", icon: Award, access: ["admin", "sparc_rep", "supervisor"] },
   { key: "grading", group: "community", en: "Mentor Queue", bn: "মেন্টর মূল্যায়ন কিউ", icon: CheckCircle2, access: ["admin", "supervisor"] },
-  { key: "circles", group: "community", en: "Study Circles", bn: "স্টাডি সার্কেল", icon: Users, access: ["admin", "sparc_rep", "supervisor"] },
+  { key: "circles", group: "community", en: "Study Batches", bn: "স্টাডি ব্যাচ", icon: Users, access: ["admin", "sparc_rep", "supervisor"] },
   { key: "users", group: "community", en: "Users & Roles", bn: "ইউজার ও রোল", icon: UserCog, access: ["admin"] },
   { key: "library", group: "content", en: "Library Studio", bn: "লাইব্রেরি স্টুডিও", icon: BookOpen, access: ["admin", "sparc_rep"] },
   { key: "wallet_orders", group: "content", en: "Wallet & Orders", bn: "ওয়ালেট ও বই অর্ডার", icon: CreditCard, access: ["admin", "sparc_rep"] },
@@ -196,7 +198,7 @@ export default function SparcAdminPortal({
             : "bg-red-50 border-red-300 text-red-900"
         }`}
       >
-        {toast.msg}
+        {lang === "en" ? translateAdminTextToEnglish(toast.msg) : toast.msg}
       </div>
     </div>
   ) : null;
@@ -276,7 +278,13 @@ export default function SparcAdminPortal({
   const visibleTabs = TABS.filter((t) => t.access.includes(me.access));
   const current = visibleTabs.find((t) => t.key === activeTab) ? activeTab : "overview";
   const currentTabMeta = visibleTabs.find((t) => t.key === current) ?? visibleTabs[0];
-  const tabProps: TabProps = { me, notify };
+  const tabProps: TabProps = { me, notify, lang };
+  const roleLabelEn: Record<PortalAccess, string> = {
+    admin: "🛡️ Admin",
+    sparc_rep: "🤝 SPARC Rep",
+    supervisor: "🎓 Facilitator / Mentor",
+    none: "📖 Researcher",
+  };
 
   const GROUP_ORDER: { key: "overview" | "community" | "content" | "system"; en: string; bn: string }[] = [
     { key: "overview", en: "Overview", bn: "সারসংক্ষেপ" },
@@ -301,7 +309,7 @@ export default function SparcAdminPortal({
                   liveConnected ? "bg-brand animate-pulse" : "bg-gold"
                 }`}
               />
-              {ACCESS_LABELS[me.access]}
+              {isBn ? ACCESS_LABELS[me.access] : roleLabelEn[me.access]}
             </p>
           </div>
         </div>
@@ -437,27 +445,31 @@ export default function SparcAdminPortal({
             >
               {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </button>
-            <button
-              type="button"
-              onClick={() => setLang(lang === "en" ? "bn" : "en")}
-              className="px-3 py-1.5 rounded-full bg-surface-2 hover:opacity-90 text-xs font-semibold text-ink cursor-pointer"
-            >
-              {lang === "en" ? "বাংলা" : "EN"}
-            </button>
+            <SegmentedPills
+              size="sm"
+              value={lang}
+              onChange={(next) => setLang(next as AppLang)}
+              options={[
+                { key: "en", label: "EN" },
+                { key: "bn", label: "বাংলা" },
+              ]}
+            />
           </div>
         </header>
 
         {toastBanner}
 
         <main className="max-w-7xl mx-auto w-full px-4 sm:px-6 py-6 flex-1">
-          {current === "overview" && <OverviewTab key={`overview-${liveRefreshTick}`} {...tabProps} />}
-          {current === "grading" && <MentorQueueTab key={`grading-${liveRefreshTick}`} {...tabProps} />}
-          {current === "circles" && <CirclesTab key={`circles-${liveRefreshTick}`} {...tabProps} />}
-          {current === "users" && <UsersTab {...tabProps} />}
-          {current === "library" && <LibraryTab {...tabProps} />}
-          {current === "wallet_orders" && <WalletOrdersTab key={`wallet-${liveRefreshTick}`} {...tabProps} />}
-          {current === "brand" && <BrandTab {...tabProps} />}
-          {current === "api_vault" && <ApiVaultTab {...tabProps} />}
+          <AdminI18nContainer lang={lang} className="space-y-4">
+            {current === "overview" && <OverviewTab key={`overview-${liveRefreshTick}`} {...tabProps} />}
+            {current === "grading" && <MentorQueueTab key={`grading-${liveRefreshTick}`} {...tabProps} />}
+            {current === "circles" && <CirclesTab key={`circles-${liveRefreshTick}`} {...tabProps} />}
+            {current === "users" && <UsersTab {...tabProps} />}
+            {current === "library" && <LibraryTab {...tabProps} />}
+            {current === "wallet_orders" && <WalletOrdersTab key={`wallet-${liveRefreshTick}`} {...tabProps} />}
+            {current === "brand" && <BrandTab {...tabProps} />}
+            {current === "api_vault" && <ApiVaultTab {...tabProps} />}
+          </AdminI18nContainer>
         </main>
 
         <footer className="text-center text-[11px] text-muted py-4 space-x-3 border-t border-line/60">

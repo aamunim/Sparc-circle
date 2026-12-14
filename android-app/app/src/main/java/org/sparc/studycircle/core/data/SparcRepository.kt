@@ -50,6 +50,12 @@ data class SparcAppState(
     val quizDuels: List<QuizDuelItem> = emptyList(),
     val publicMemberChapterStages: Map<String, Map<Int, Map<String, ProgressStage>>> = emptyMap(),
     val circleDiscussions: List<CircleDiscussionItem> = emptyList(),
+    val facilitatorAlarms: List<FacilitatorAlarmItem> = emptyList(),
+    val liveSessionFiles: List<LiveSessionFileItem> = emptyList(),
+    val unlockedBookIds: Set<String> = emptySet(),
+    val personalAlarm: PersonalStudyAlarmConfig = PersonalStudyAlarmConfig(),
+    val activeRingingAlarm: FacilitatorAlarmItem? = null,
+    val pendingBatchUnlockPrompt: BatchUnlockPrompt? = null,
     val lastAiFeedback: AiWritingFeedback? = null,
     val issuedCertificateCode: String = "",
     val statusBannerMessage: String? = null
@@ -67,6 +73,7 @@ class SparcRepository(
     initialAppCustomization: AppCustomizationConfig = AppCustomizationConfig(),
     initialUiCustomization: UserUiCustomization = UserUiCustomization(),
     initialCachedSnapshot: LiveWorkspaceSnapshot? = null,
+    initialPersonalAlarm: PersonalStudyAlarmConfig = PersonalStudyAlarmConfig(),
     private val useSeedFixtures: Boolean = false,
     private val onPersistTheme: (SparcVisualTheme) -> Unit = {},
     private val onPersistAuth: (Boolean, String, String) -> Unit = { _, _, _ -> },
@@ -75,8 +82,10 @@ class SparcRepository(
     private val onPersistSession: (SupabaseAuthSession?) -> Unit = {},
     private val onPersistAppCustomization: (AppCustomizationConfig) -> Unit = {},
     private val onPersistUiCustomization: (UserUiCustomization) -> Unit = {},
+    private val onPersistPersonalAlarm: (PersonalStudyAlarmConfig) -> Unit = {},
     private val onPersistSnapshot: (LiveWorkspaceSnapshot?) -> Unit = {},
-    private val onSystemAlert: (String, String) -> Unit = { _, _ -> }
+    private val onSystemAlert: (String, String) -> Unit = { _, _ -> },
+    private val onFacilitatorAlarm: (FacilitatorAlarmItem) -> Unit = {}
 ) {
     private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile
@@ -102,6 +111,7 @@ class SparcRepository(
                 visualTheme = initialTheme,
                 appCustomization = initialAppCustomization,
                 uiCustomization = initialUiCustomization,
+                personalAlarm = initialPersonalAlarm,
                 apiVault = initialApiVault,
                 isSupabaseConnected = supabaseClient.isConfigured,
                 activeCircleId = base.circles.firstOrNull()?.id,
@@ -197,6 +207,9 @@ class SparcRepository(
             quizDuels = snap.quizDuels,
             publicMemberChapterStages = snap.publicMemberChapterStages,
             circleDiscussions = snap.circleDiscussions,
+            facilitatorAlarms = snap.facilitatorAlarms,
+            liveSessionFiles = snap.liveSessionFiles,
+            unlockedBookIds = snap.unlockedBookIds,
             statusBannerMessage = bannerOverride
         )
     }
@@ -308,6 +321,30 @@ class SparcRepository(
                     )
                 }
 
+                // Facilitator Push Notifications & Ringing Push Alarms targeting my joined batches (or global)
+                val myJoinedCircleIds = snap.circles.filter { liveMeSnapshot.id in it.memberIds }.map { it.id }.toSet()
+                var newlyTriggeredAlarm: FacilitatorAlarmItem? = null
+                snap.facilitatorAlarms.forEach { alarm ->
+                    val relevant = alarm.circleId.isNullOrBlank() || alarm.circleId in myJoinedCircleIds
+                    if (!relevant) return@forEach
+                    val alarmKey = "fac_alarm:${alarm.id}"
+                    if (!alarm.isAlarm) {
+                        currentSnapshotAlerts += Triple(alarmKey, alarm.title, alarm.message)
+                    } else if (initialSyncDone && alertedKeys.add(alarmKey)) {
+                        runCatching { onFacilitatorAlarm(alarm) }
+                        val schedMs = alarm.scheduledFor?.takeIf { it.isNotBlank() }?.let { iso ->
+                            runCatching { java.time.Instant.parse(iso).toEpochMilli() }
+                                .recoverCatching { java.time.OffsetDateTime.parse(iso).toInstant().toEpochMilli() }
+                                .getOrNull()
+                        }
+                        if (schedMs == null || schedMs <= System.currentTimeMillis() + 30_000L) {
+                            newlyTriggeredAlarm = alarm
+                        }
+                    } else if (!initialSyncDone) {
+                        alertedKeys.add(alarmKey)
+                    }
+                }
+
                 if (!initialSyncDone) {
                     currentSnapshotAlerts.forEach { (key, _, _) -> alertedKeys.add(key) }
                     initialSyncDone = true
@@ -326,7 +363,12 @@ class SparcRepository(
                     val banner = if (!silent) {
                         if (s.appLanguage == "en") "✓ Synced with Server" else "✓ সার্ভারের সাথে সিঙ্ক সম্পন্ন হয়েছে"
                     } else s.statusBannerMessage
-                    applySnapshotToState(s, snap, banner)
+                    val nextState = applySnapshotToState(s, snap, banner)
+                    if (newlyTriggeredAlarm != null) {
+                        nextState.copy(activeRingingAlarm = newlyTriggeredAlarm)
+                    } else {
+                        nextState
+                    }
                 }
             }.onFailure {
                 _state.update { it.copy(isSyncingLive = false) }
@@ -1023,22 +1065,24 @@ class SparcRepository(
                 defaultMeetingUrl = meetingUrl.ifBlank { "https://meet.jit.si/SPARC_Circle_Live" },
                 circleRules = rules.ifBlank { "নিয়মিত অধ্যায় পড়া ও সহপাঠীদের প্রতি শ্রদ্ধাশীল থেকে আলোচনায় অংশ নেওয়া।" }
             )
-            val updatedBadges = if ("Circle Initiator" in s.currentUser.earnedBadges) {
+            val updatedBadges = if ("Circle Starter" in s.currentUser.earnedBadges) {
                 s.currentUser.earnedBadges
             } else {
-                s.currentUser.earnedBadges + "Circle Initiator"
+                s.currentUser.earnedBadges + "Circle Starter"
             }
+            val nextUnlocked = if (s.unlockedBookIds.isEmpty()) s.unlockedBookIds + book.id else s.unlockedBookIds
             s.copy(
                 circles = s.circles + newCircle,
                 activeCircleId = localId,
+                unlockedBookIds = nextUnlocked,
                 currentUser = s.currentUser.copy(
                     gamificationPoints = s.currentUser.gamificationPoints + 50,
                     earnedBadges = updatedBadges
                 ),
                 statusBannerMessage = if (s.appLanguage == "en") {
-                    "🚀 Created Study Circle: ${name.trim()} (+50 Host Points!)" + (if (resolvedCode != null) " • Code: $resolvedCode" else "")
+                    "🚀 Started Study Batch: ${name.trim()} (+50 Starter Points!)" + (if (resolvedCode != null) " • Code: $resolvedCode" else "")
                 } else {
-                    "🚀 নতুন স্টাডি সার্কেল তৈরি হয়েছে: ${name.trim()} (+৫০ উদ্যোক্তা পয়েন্ট!)" + (if (resolvedCode != null) " • কোড: $resolvedCode" else "")
+                    "🚀 নতুন স্টাডি ব্যাচ শুরু হয়েছে: ${name.trim()} (+৫০ স্টার্টার পয়েন্ট!)" + (if (resolvedCode != null) " • কোড: $resolvedCode" else "")
                 }
             )
         }
@@ -1101,9 +1145,9 @@ class SparcRepository(
             s.copy(
                 circles = updated,
                 statusBannerMessage = if (s.appLanguage == "en") {
-                    "✓ Study circle rules & schedule updated!"
+                    "✓ Study batch rules & schedule updated!"
                 } else {
-                    "✓ স্টাডি সার্কেলের রুলস, শিডিউল ও প্রাইভেসি আপডেট হয়েছে!"
+                    "✓ স্টাডি ব্যাচের রুলস, শিডিউল ও প্রাইভেসি আপডেট হয়েছে!"
                 }
             )
         }
@@ -1124,18 +1168,31 @@ class SparcRepository(
         }
     }
 
-    fun joinStudyCircle(circleId: String, enteredInviteCode: String? = null): Boolean {
-        val target = _state.value.circles.find { it.id == circleId }
-        if (target != null && _state.value.currentUser.id !in target.memberIds) {
+    fun dismissBatchUnlockPrompt() {
+        _state.update { it.copy(pendingBatchUnlockPrompt = null) }
+    }
+
+    fun unlockSecondBookBatchWithWallet(circleId: String, enteredInviteCode: String? = null): Boolean =
+        joinStudyCircle(circleId = circleId, enteredInviteCode = enteredInviteCode, payFromWallet = true)
+
+    fun joinStudyCircle(
+        circleId: String,
+        enteredInviteCode: String? = null,
+        payFromWallet: Boolean = false
+    ): Boolean {
+        val snap = _state.value
+        val target = snap.circles.find { it.id == circleId }
+        val myUid = snap.currentUser.id
+        if (target != null && myUid !in target.memberIds) {
             if (target.isPrivate && !target.inviteCode.isNullOrBlank() &&
                 !target.inviteCode.equals(enteredInviteCode?.trim(), ignoreCase = true)
             ) {
                 _state.update { s ->
                     s.copy(
                         statusBannerMessage = if (s.appLanguage == "en") {
-                            "Invalid Invite Code for private circle."
+                            "Invalid Invite Code for private batch."
                         } else {
-                            "প্রাইভেট সার্কেলে জয়েন করার সঠিক Invite Code দিন।"
+                            "প্রাইভেট ব্যাচে জয়েন করার সঠিক Invite Code দিন।"
                         }
                     )
                 }
@@ -1145,19 +1202,111 @@ class SparcRepository(
                 _state.update { s ->
                     s.copy(
                         statusBannerMessage = if (s.appLanguage == "en") {
-                            "This circle has reached its maximum member limit."
+                            "This study batch has reached its maximum member limit."
                         } else {
-                            "এই সার্কেলের সর্বোচ্চ সদস্য সীমা পূর্ণ হয়ে গেছে।"
+                            "এই ব্যাচের সর্বোচ্চ সদস্য সীমা পূর্ণ হয়ে গেছে।"
                         }
                     )
                 }
                 return false
             }
+
+            // Enforce 1st Book Study Batch FREE + 2nd+ Different Book Study Batch Unlock Policy
+            val existingBookIds = snap.unlockedBookIds +
+                snap.circles.filter { myUid in it.memberIds }.map { it.bookId }
+            val hasBookOrder = snap.bookOrders.any { it.userId == myUid && it.bookId == target.bookId }
+            val targetBook = snap.books.find { it.id == target.bookId }
+            val feeBdt = (targetBook?.batchFeeBdt ?: 250.0).coerceAtLeast(0.0)
+            val isFirstBookFree = existingBookIds.isEmpty() && (targetBook?.isFreeBatchEligible ?: true)
+            val alreadyUnlocked = target.bookId in existingBookIds ||
+                snap.currentUser.role.isMentorOrAdmin ||
+                hasBookOrder ||
+                feeBdt <= 0.0
+
+            if (!isFirstBookFree && !alreadyUnlocked) {
+                if (!payFromWallet) {
+                    val prompt = BatchUnlockPrompt(
+                        circleId = target.id,
+                        circleName = target.name,
+                        bookTitle = target.bookTitle,
+                        inviteCode = enteredInviteCode,
+                        feeBdt = feeBdt,
+                        walletBalanceBdt = snap.currentUser.walletBalanceBdt,
+                        messageBn = "আপনার ১ম বইয়ের স্টাডি ব্যাচ ফ্রি অ্যাক্সেসে চালু আছে! \"${target.bookTitle}\" বইয়ের স্টাডি ব্যাচে যুক্ত হতে ওয়ালেট থেকে ৳${feeBdt.toInt()} দিয়ে আনলক করুন।",
+                        messageEn = "Your 1st Book Study Batch is FREE! Unlock the Study Batch for \"${target.bookTitle}\" for ৳${feeBdt.toInt()} from your wallet."
+                    )
+                    _state.update { s ->
+                        s.copy(
+                            pendingBatchUnlockPrompt = prompt,
+                            statusBannerMessage = if (s.appLanguage == "en") prompt.messageEn else prompt.messageBn
+                        )
+                    }
+                    return false
+                }
+                if (snap.currentUser.walletBalanceBdt < feeBdt) {
+                    _state.update { s ->
+                        s.copy(
+                            statusBannerMessage = if (s.appLanguage == "en") {
+                                "Insufficient wallet balance (৳${s.currentUser.walletBalanceBdt.toInt()} / ৳${feeBdt.toInt()}). Please top up your wallet."
+                            } else {
+                                "ওয়ালেটে পর্যাপ্ত ব্যালেন্স নেই (৳${s.currentUser.walletBalanceBdt.toInt()} / ৳${feeBdt.toInt()})। ওয়ালেট টপ-আপ করুন।"
+                            }
+                        )
+                    }
+                    return false
+                }
+                // Deduct batch fee locally & record wallet tx
+                _state.update { s ->
+                    val tx = WalletTransactionItem(
+                        id = "tx-batch-${UUID.randomUUID().toString().take(6)}",
+                        method = PaymentMethod.MANUAL_TRX,
+                        amountBdt = -feeBdt,
+                        status = "Verified",
+                        reference = "BATCH-UNLOCK",
+                        description = "Study Batch Unlock: ${target.bookTitle}"
+                    )
+                    s.copy(
+                        currentUser = s.currentUser.copy(
+                            walletBalanceBdt = (s.currentUser.walletBalanceBdt - feeBdt).coerceAtLeast(0.0)
+                        ),
+                        walletHistory = listOf(tx) + s.walletHistory,
+                        unlockedBookIds = s.unlockedBookIds + target.bookId,
+                        pendingBatchUnlockPrompt = null
+                    )
+                }
+            } else if (target != null) {
+                _state.update { s ->
+                    s.copy(
+                        unlockedBookIds = s.unlockedBookIds + target.bookId,
+                        pendingBatchUnlockPrompt = null
+                    )
+                }
+            }
         }
         addMemberToCircle(circleId, _state.value.currentUser.id)
-        _state.update { it.copy(activeCircleId = circleId) }
+        val wasFirstFree = snap.unlockedBookIds.isEmpty() &&
+            snap.circles.none { myUid in it.memberIds }
+        _state.update { s ->
+            s.copy(
+                activeCircleId = circleId,
+                statusBannerMessage = if (wasFirstFree) {
+                    if (s.appLanguage == "en") "🎁 Joined! Your 1st Book Study Batch is 100% FREE!"
+                    else "🎁 অভিনন্দন! আপনার ১ম বইয়ের স্টাডি ব্যাচে ফ্রি অ্যাক্সেস চালু হয়েছে!"
+                } else {
+                    if (s.appLanguage == "en") "✓ Joined the Study Batch!" else "✓ স্টাডি ব্যাচে যুক্ত হয়েছেন!"
+                }
+            )
+        }
         launchRemoteSync {
-            supabaseClient.joinCircleRemote(circleId, enteredInviteCode).getOrThrow()
+            runCatching {
+                supabaseClient.joinOrUnlockBookBatchRemote(
+                    circleId = circleId,
+                    inviteCode = enteredInviteCode,
+                    payFromWallet = payFromWallet
+                ).getOrThrow()
+            }.onFailure {
+                supabaseClient.joinCircleRemote(circleId, enteredInviteCode).getOrThrow()
+            }
             syncFromSupabaseNow(silent = true)
         }
         return true
@@ -1173,7 +1322,7 @@ class SparcRepository(
             }
             s.copy(
                 circles = updatedCircles,
-                statusBannerMessage = if (s.appLanguage == "en") "Joined the study circle!" else "স্টাডি সার্কেলে যুক্ত হয়েছেন!"
+                statusBannerMessage = if (s.appLanguage == "en") "Joined the study batch!" else "স্টাডি ব্যাচে যুক্ত হয়েছেন!"
             )
         }
     }
@@ -1195,9 +1344,9 @@ class SparcRepository(
             s.copy(
                 circles = updatedCircles,
                 statusBannerMessage = if (s.appLanguage == "en") {
-                    "⭐ Circle Lead vote recorded!"
+                    "⭐ Batch Lead vote recorded!"
                 } else {
-                    "⭐ সার্কেল লিড নির্বাচনের ভোট সংরক্ষিত হয়েছে!"
+                    "⭐ ব্যাচ লিড নির্বাচনের ভোট সংরক্ষিত হয়েছে!"
                 }
             )
         }
@@ -1447,7 +1596,8 @@ class SparcRepository(
                 presetMessage = presetMessage,
                 existingPokesToday = s.pokesToday,
                 currentHour24Dhaka = currentDhakaHour,
-                isReceiverMuted = false
+                isReceiverMuted = false,
+                allowAnyPeerAndCustomMessage = true
             )
             when (validation) {
                 is SparcDomainEngine.PokeValidationResult.Blocked ->
@@ -2173,8 +2323,8 @@ class SparcRepository(
             _state.update { s ->
                 s.copy(
                     statusBannerMessage = msg(
-                        "🔓 কোহর্ট বর্তমান অধ্যায়: অধ্যায় $newCh!",
-                        "🔓 Cohort active chapter updated to Chapter $newCh!"
+                        "🔓 ব্যাচের বর্তমান অধ্যায়: অধ্যায় $newCh!",
+                        "🔓 Study Batch active chapter updated to Chapter $newCh!"
                     )
                 )
             }
@@ -2202,8 +2352,8 @@ class SparcRepository(
             _state.update { s ->
                 s.copy(
                     statusBannerMessage = msg(
-                        "🎭 সার্কেলের দায়িত্ব ও রোল আপডেট হয়েছে!",
-                        "🎭 Circle role updated successfully!"
+                        "🎭 ব্যাচের দায়িত্ব ও রোল আপডেট হয়েছে!",
+                        "🎭 Batch role updated successfully!"
                     )
                 )
             }
@@ -2217,6 +2367,25 @@ class SparcRepository(
         presenterUserId: String?,
         title: String? = null
     ) {
+        if (!slideUrl.isNullOrBlank()) {
+            val cleanUrl = slideUrl.trim()
+            val derivedName = title?.trim()?.takeIf { it.isNotBlank() }
+                ?: cleanUrl.substringAfterLast('/').takeIf { it.isNotBlank() }
+                ?: "Chapter_${chapterNo}_Slides.pdf"
+            _state.update { s ->
+                val localFile = LiveSessionFileItem(
+                    id = "lsf-${UUID.randomUUID().toString().take(8)}",
+                    circleId = circleId,
+                    chapterNo = chapterNo,
+                    uploaderId = s.currentUser.id,
+                    uploaderName = s.currentUser.name,
+                    fileName = derivedName,
+                    fileUrl = cleanUrl,
+                    fileType = if (cleanUrl.endsWith(".pdf", ignoreCase = true)) "pdf" else "link"
+                )
+                s.copy(liveSessionFiles = listOf(localFile) + s.liveSessionFiles)
+            }
+        }
         launchRemoteSync {
             supabaseClient.upsertLiveSessionSlideRemote(
                 circleId = circleId,
@@ -2225,6 +2394,21 @@ class SparcRepository(
                 presenterUserId = presenterUserId,
                 title = title
             ).getOrThrow()
+            if (!slideUrl.isNullOrBlank()) {
+                val cleanUrl = slideUrl.trim()
+                val derivedName = title?.trim()?.takeIf { it.isNotBlank() }
+                    ?: cleanUrl.substringAfterLast('/').takeIf { it.isNotBlank() }
+                    ?: "Chapter_${chapterNo}_Slides.pdf"
+                runCatching {
+                    supabaseClient.addLiveSessionPdfRemote(
+                        circleId = circleId,
+                        chapterNo = chapterNo,
+                        fileName = derivedName,
+                        fileUrl = cleanUrl,
+                        fileType = if (cleanUrl.endsWith(".pdf", ignoreCase = true)) "pdf" else "link"
+                    )
+                }
+            }
             syncFromSupabaseNow(silent = true)
             _state.update { s ->
                 s.copy(
@@ -2245,10 +2429,21 @@ class SparcRepository(
         presenterUserId: String? = null
     ) {
         _state.update { s ->
+            val localFile = LiveSessionFileItem(
+                id = "lsf-local-${UUID.randomUUID().toString().take(8)}",
+                circleId = circleId,
+                chapterNo = chapterNo,
+                uploaderId = s.currentUser.id,
+                uploaderName = s.currentUser.name,
+                fileName = fileName,
+                fileUrl = "",
+                fileType = "pdf"
+            )
             s.copy(
+                liveSessionFiles = listOf(localFile) + s.liveSessionFiles,
                 statusBannerMessage = msg(
-                    "📤 স্লাইড পিডিএফ ($fileName) আপলোড হচ্ছে…",
-                    "📤 Uploading slide PDF ($fileName)…"
+                    "📤 সেশন পিডিএফ ($fileName) আপলোড হচ্ছে…",
+                    "📤 Uploading session PDF ($fileName)…"
                 )
             )
         }
@@ -2261,21 +2456,132 @@ class SparcRepository(
                 bytes = bytes,
                 contentType = "application/pdf"
             ).getOrThrow()
-            supabaseClient.upsertLiveSessionSlideRemote(
-                circleId = circleId,
-                chapterNo = chapterNo,
-                slideUrl = publicUrl,
-                presenterUserId = presenterUserId,
-                title = null
-            ).getOrThrow()
+            runCatching {
+                supabaseClient.addLiveSessionPdfRemote(
+                    circleId = circleId,
+                    chapterNo = chapterNo,
+                    fileName = fileName,
+                    fileUrl = publicUrl,
+                    fileType = "pdf"
+                ).getOrThrow()
+            }.onFailure {
+                supabaseClient.upsertLiveSessionSlideRemote(
+                    circleId = circleId,
+                    chapterNo = chapterNo,
+                    slideUrl = publicUrl,
+                    presenterUserId = presenterUserId,
+                    title = null
+                ).getOrThrow()
+            }
             syncFromSupabaseNow(silent = true)
             _state.update { s ->
                 s.copy(
                     statusBannerMessage = msg(
-                        "✓ স্লাইড PDF ($fileName) লাইভ সেশনে যুক্ত হয়েছে!",
-                        "✓ Slide PDF ($fileName) uploaded to Live Session!"
+                        "✓ PDF ($fileName) লাইভ সেশনে যুক্ত হয়েছে!",
+                        "✓ PDF ($fileName) uploaded to Live Session!"
                     )
                 )
+            }
+        }
+    }
+
+    fun deleteLiveSessionPdf(fileId: String) {
+        _state.update { s ->
+            s.copy(
+                liveSessionFiles = s.liveSessionFiles.filterNot { it.id == fileId },
+                statusBannerMessage = msg("🗑️ সেশন ফাইল সরানো হয়েছে।", "🗑️ Session PDF removed.")
+            )
+        }
+        launchRemoteSync {
+            supabaseClient.deleteLiveSessionPdfRemote(fileId).getOrThrow()
+            syncFromSupabaseNow(silent = true)
+        }
+    }
+
+    fun sendFacilitatorPushAlarm(
+        circleId: String?,
+        title: String,
+        message: String,
+        isAlarm: Boolean = true,
+        scheduledForIso: String? = null,
+        actionUrl: String = ""
+    ) {
+        val cleanTitle = title.trim().ifBlank {
+            if (isAlarm) "⏰ Study Batch Alarm" else "🔔 Study Batch Alert"
+        }
+        val cleanBody = message.trim()
+        if (cleanBody.isBlank()) return
+
+        val localItem = FacilitatorAlarmItem(
+            id = "alarm-${UUID.randomUUID().toString().take(8)}",
+            circleId = circleId,
+            senderId = _state.value.currentUser.id,
+            senderName = _state.value.currentUser.name,
+            title = cleanTitle,
+            message = cleanBody,
+            isAlarm = isAlarm,
+            scheduledFor = scheduledForIso,
+            actionUrl = actionUrl
+        )
+        _state.update { s ->
+            s.copy(
+                facilitatorAlarms = listOf(localItem) + s.facilitatorAlarms,
+                statusBannerMessage = if (isAlarm) {
+                    msg("⏰ ব্যাচের সকল সদস্যের ফোনে পুশ অ্যালার্ম পাঠানো হয়েছে!", "⏰ Ringing Push Alarm sent to all batch members!")
+                } else {
+                    msg("🔔 ব্যাচের সকল সদস্যের কাছে পুশ নোটিফিকেশন পাঠানো হয়েছে!", "🔔 Push Notification sent to all batch members!")
+                }
+            )
+        }
+        launchRemoteSync {
+            supabaseClient.sendFacilitatorPushAlarmRemote(
+                circleId = circleId,
+                title = cleanTitle,
+                message = cleanBody,
+                isAlarm = isAlarm,
+                scheduledForIso = scheduledForIso,
+                actionUrl = actionUrl
+            ).getOrThrow()
+            syncFromSupabaseNow(silent = true)
+        }
+    }
+
+    fun dismissActiveRingingAlarm() {
+        _state.update { it.copy(activeRingingAlarm = null) }
+    }
+
+    fun updatePersonalStudyAlarm(config: PersonalStudyAlarmConfig) {
+        onPersistPersonalAlarm(config)
+        _state.update { s ->
+            val timeStr = "%02d:%02d".format(config.hour.coerceIn(0, 23), config.minute.coerceIn(0, 59))
+            s.copy(
+                personalAlarm = config,
+                statusBannerMessage = if (config.enabled) {
+                    msg("⏰ ব্যক্তিগত স্টাডি অ্যালার্ম প্রতিদিন $timeStr-এ সেট করা হয়েছে!", "⏰ Personal Study Alarm set for $timeStr daily!")
+                } else {
+                    msg("🔕 ব্যক্তিগত স্টাডি অ্যালার্ম বন্ধ করা হয়েছে।", "🔕 Personal Study Alarm turned off.")
+                }
+            )
+        }
+    }
+
+    fun uploadBookCoverAndSave(bookId: String, fileName: String, bytes: ByteArray, mimeType: String = "image/jpeg") {
+        _state.update { s ->
+            s.copy(statusBannerMessage = msg("🖼️ বইয়ের কভার ছবি আপলোড হচ্ছে…", "🖼️ Uploading book cover image…"))
+        }
+        launchRemoteSync {
+            val clean = fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            val path = "covers/${bookId}_${System.currentTimeMillis()}_$clean"
+            val publicUrl = supabaseClient.uploadBytesToSupabaseStorage(
+                bucket = "sparc-books",
+                objectPath = path,
+                bytes = bytes,
+                contentType = mimeType
+            ).getOrThrow()
+            supabaseClient.updateBookCoverRemote(bookId = bookId, coverUrl = publicUrl).getOrThrow()
+            syncFromSupabaseNow(silent = true)
+            _state.update { s ->
+                s.copy(statusBannerMessage = msg("✓ বইয়ের কভার ছবি সংরক্ষিত হয়েছে!", "✓ Book cover image updated!"))
             }
         }
     }
@@ -3423,7 +3729,7 @@ class SparcRepository(
 
             val circle = StudyCircleGroup(
                 id = "circle-cpar-01",
-                name = "CPAR কোহর্ট-০১ (সমাজবিজ্ঞান ও শিক্ষা গবেষণা)",
+                name = "CPAR ব্যাচ-০১ (সমাজবিজ্ঞান ও শিক্ষা গবেষণা)",
                 bookId = flagshipBook.id,
                 bookTitle = flagshipBook.title,
                 minMembersRequired = 5,

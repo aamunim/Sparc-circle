@@ -76,6 +76,8 @@ class SparcApp : Application() {
             null
         }
 
+        val initialPersonalAlarm = org.sparc.studycircle.core.media.SparcStudyAlarmScheduler.loadPersonalAlarm(this)
+
         repository = SparcRepository(
             initialTheme = initialTheme,
             initialAuthenticated = isAuthenticated,
@@ -87,6 +89,7 @@ class SparcApp : Application() {
             initialAppCustomization = initialAppCustom,
             initialUiCustomization = initialUiCustom,
             initialCachedSnapshot = initialCachedSnapshot,
+            initialPersonalAlarm = initialPersonalAlarm,
             onPersistTheme = { chosen ->
                 prefs.edit().putString("visual_theme", chosen.name).apply()
             },
@@ -118,6 +121,12 @@ class SparcApp : Application() {
             onPersistUiCustomization = { uiCfg ->
                 prefs.edit().putString("user_ui_customization", json.encodeToString(uiCfg)).apply()
             },
+            onPersistPersonalAlarm = { alarmCfg ->
+                org.sparc.studycircle.core.media.SparcStudyAlarmScheduler.saveAndSchedulePersonalAlarm(
+                    this@SparcApp,
+                    alarmCfg
+                )
+            },
             onPersistSnapshot = { snap ->
                 cacheIoExecutor.execute {
                     runCatching {
@@ -132,6 +141,28 @@ class SparcApp : Application() {
             onSystemAlert = { title, body ->
                 val enforceQuiet = runCatching { repository.state.value.uiCustomization.quietHoursEnabled }.getOrDefault(true)
                 SparcNotificationHelper.dispatchAlert(this@SparcApp, title, body, enforceQuietHours = enforceQuiet)
+            },
+            onFacilitatorAlarm = { alarm ->
+                val scheduledMs = alarm.scheduledFor?.takeIf { it.isNotBlank() }?.let { iso ->
+                    runCatching { java.time.Instant.parse(iso).toEpochMilli() }
+                        .recoverCatching { java.time.OffsetDateTime.parse(iso).toInstant().toEpochMilli() }
+                        .getOrNull()
+                }
+                if (scheduledMs != null && scheduledMs > System.currentTimeMillis() + 10_000L) {
+                    org.sparc.studycircle.core.media.SparcStudyAlarmScheduler.scheduleFacilitatorPushAlarmAt(
+                        context = this@SparcApp,
+                        alarmId = alarm.id,
+                        triggerAtEpochMs = scheduledMs,
+                        title = alarm.title,
+                        body = alarm.message
+                    )
+                } else {
+                    SparcNotificationHelper.dispatchFacilitatorAlarm(
+                        context = this@SparcApp,
+                        title = alarm.title,
+                        body = alarm.message
+                    )
+                }
             }
         )
     }

@@ -217,7 +217,7 @@ private val SEED_EN_TRANSLATIONS = mapOf(
     "সাদিয়া ইসলাম" to "Sadia Islam",
     "তানভীর (Live)" to "Tanvir (Live)",
     "ড. নুসরাত জাহান ও SPARC প্যানেল" to "Dr. Nusrat Jahan & SPARC Panel",
-    "CPAR কোহর্ট-০১ (সমাজবিজ্ঞান ও শিক্ষা গবেষণা)" to "CPAR Cohort-01 (Sociology & Education Research)",
+    "CPAR ব্যাচ-০১ (সমাজবিজ্ঞান ও শিক্ষা গবেষণা)" to "CPAR Batch-01 (Sociology & Education Research)",
     "অধ্যায় ১: CPAR-এর পরিচয় ও Practice Architectures" to "Chapter 1: Intro to CPAR & Practice Architectures",
     "অধ্যায় ২: Reconnaissance ও Communicative Space গঠন" to "Chapter 2: Reconnaissance & Communicative Space",
     "অধ্যায় ১: গবেষণা অ্যাপ্রোচ নির্বাচন ও দার্শনিক ভিত্তি" to "Chapter 1: Research Approaches & Philosophical Worldviews",

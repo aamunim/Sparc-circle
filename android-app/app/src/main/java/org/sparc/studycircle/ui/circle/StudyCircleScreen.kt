@@ -40,6 +40,8 @@ import org.sparc.studycircle.core.theme.LocalSparcPalette
 import org.sparc.studycircle.core.theme.tr
 import org.sparc.studycircle.core.theme.trContent
 import org.sparc.studycircle.ui.components.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -56,6 +58,7 @@ fun StudyCircleScreen(
 
     var subTab by remember { mutableIntStateOf(0) }
     var pokeTarget by remember { mutableStateOf<UserProfile?>(null) }
+    var showFacilitatorAlarmDialog by remember { mutableStateOf(false) }
     var showCreateCircleSheet by remember { mutableStateOf(false) }
     var showCustomizeCircleSheet by remember { mutableStateOf(false) }
     var showAdminConsoleSheet by remember { mutableStateOf(false) }
@@ -183,7 +186,7 @@ fun StudyCircleScreen(
         circle.memberIds.mapNotNull { allUsersById[it] }
     }
     val pokesSentToday = state.pokesToday.count { it.senderId == state.currentUser.id }
-    val remainingPokes = (3 - pokesSentToday).coerceAtLeast(0)
+    val remainingPokes = (10 - pokesSentToday).coerceAtLeast(0)
     val safeSubTab = subTab.coerceIn(0, 2)
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -244,6 +247,24 @@ fun StudyCircleScreen(
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
                     )
+                }
+            }
+
+            if (canShowManageSheet || circle.initiatorId == state.currentUser.id) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = p.accentSoft,
+                        modifier = Modifier.clickable { showFacilitatorAlarmDialog = true }
+                    ) {
+                        Text(
+                            text = tr("⏰ পুশ অ্যালার্ম", "⏰ Push Alarm"),
+                            color = p.accentText,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                        )
+                    }
                 }
             }
 
@@ -475,7 +496,7 @@ fun StudyCircleScreen(
                             isMentor -> tr("🎓 মেন্টর", "🎓 Mentor")
                             isLead -> tr("⭐ লিড", "⭐ Lead")
                             isPresenter -> tr("🎤 উপস্থাপক", "🎤 Presenter")
-                            isHost -> tr("🚀 উদ্যোক্তা", "🚀 Host")
+                            isHost -> tr("🚀 স্টার্টার", "🚀 Starter")
                             else -> null
                         }
                         val chStage = state.publicMemberChapterStages[circle.id]?.get(circle.currentGroupChapter)?.get(member.id)
@@ -561,7 +582,7 @@ fun StudyCircleScreen(
                         item {
                             SparcScholarlyCard(compact = true) {
                                 Text(
-                                    text = tr("⭐ সার্কেল লিড নির্বাচন", "⭐ Vote for Circle Lead"),
+                                    text = tr("⭐ ব্যাচ লিড নির্বাচন", "⭐ Vote for Batch Lead"),
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = p.text
@@ -638,7 +659,7 @@ fun StudyCircleScreen(
                     item {
                         SparcScholarlyCard {
                             Text(
-                                text = tr("📊 লাইভ কোহর্ট পোল", "📊 Circle Poll"),
+                                text = tr("📊 লাইভ ব্যাচ পোল", "📊 Batch Poll"),
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = p.text
@@ -1102,14 +1123,18 @@ fun StudyCircleScreen(
     }
 
     pokeTarget?.let { receiver ->
+        var customPoke by remember(receiver.id) { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { pokeTarget = null },
             containerColor = p.card,
             titleContentColor = p.text,
             textContentColor = p.text,
-            title = { Text(tr("${receiver.name}-কে উৎসাহ পাঠান", "Send Encouragement to ${trContent(receiver.name)}")) },
+            title = { Text(tr("👉 ${receiver.name}-কে পোক করুন", "👉 Poke ${trContent(receiver.name)}")) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     SparcDomainEngine.PRESET_POKE_MESSAGES.forEach { msg ->
                         Surface(
                             shape = RoundedCornerShape(12.dp),
@@ -1124,11 +1149,121 @@ fun StudyCircleScreen(
                             Text(trContent(msg), color = p.text, modifier = Modifier.padding(12.dp), fontWeight = FontWeight.Medium)
                         }
                     }
+                    OutlinedTextField(
+                        value = customPoke,
+                        onValueChange = { customPoke = it.take(140) },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text(tr("✍️ নিজের বার্তা লিখুন", "✍️ Write your own message")) },
+                        singleLine = false,
+                        maxLines = 3
+                    )
                 }
             },
-            confirmButton = {},
+            confirmButton = {
+                TextButton(
+                    enabled = customPoke.isNotBlank(),
+                    onClick = {
+                        repository.sendPokeToMember(circle.id, receiver, customPoke.trim())
+                        pokeTarget = null
+                    }
+                ) { Text(tr("পাঠান", "Send"), color = p.primary, fontWeight = FontWeight.Bold) }
+            },
             dismissButton = {
                 TextButton(onClick = { pokeTarget = null }) { Text(tr("বন্ধ করুন", "Close"), color = p.primary) }
+            }
+        )
+    }
+
+    if (showFacilitatorAlarmDialog) {
+        var alarmTitle by remember { mutableStateOf("") }
+        var alarmMessage by remember { mutableStateOf("") }
+        var ringingAlarm by remember { mutableStateOf(true) }
+        var delayMinutes by remember { mutableStateOf(0) }
+        AlertDialog(
+            onDismissRequest = { showFacilitatorAlarmDialog = false },
+            containerColor = p.card,
+            titleContentColor = p.text,
+            textContentColor = p.text,
+            title = { Text(tr("⏰ ব্যাচে পুশ নোটিফিকেশন / অ্যালার্ম", "⏰ Batch Push Notification / Alarm")) },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        tr("${trContent(circle.name)} ব্যাচের সকল সদস্যের ফোনে যাবে।", "Goes to every member of ${trContent(circle.name)}."),
+                        color = p.muted,
+                        fontSize = 12.sp
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = ringingAlarm,
+                            onClick = { ringingAlarm = true },
+                            label = { Text(tr("🔔 রিংিং অ্যালার্ম", "🔔 Ringing Alarm")) }
+                        )
+                        FilterChip(
+                            selected = !ringingAlarm,
+                            onClick = { ringingAlarm = false },
+                            label = { Text(tr("📩 সাধারণ পুশ", "📩 Standard Push")) }
+                        )
+                    }
+                    OutlinedTextField(
+                        value = alarmTitle,
+                        onValueChange = { alarmTitle = it.take(80) },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text(tr("শিরোনাম", "Title")) }
+                    )
+                    OutlinedTextField(
+                        value = alarmMessage,
+                        onValueChange = { alarmMessage = it.take(300) },
+                        modifier = Modifier.fillMaxWidth(),
+                        maxLines = 4,
+                        label = { Text(tr("বার্তা", "Message")) }
+                    )
+                    Text(tr("কখন পাঠাবেন?", "When to send?"), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(0, 15, 60, 180).forEach { m ->
+                            FilterChip(
+                                selected = delayMinutes == m,
+                                onClick = { delayMinutes = m },
+                                label = {
+                                    Text(
+                                        when (m) {
+                                            0 -> tr("এখনই", "Now")
+                                            60 -> tr("১ ঘণ্টা", "1h")
+                                            180 -> tr("৩ ঘণ্টা", "3h")
+                                            else -> tr("${m} মি.", "${m}m")
+                                        },
+                                        fontSize = 11.sp
+                                    )
+                                }
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = alarmTitle.isNotBlank() && alarmMessage.isNotBlank(),
+                    onClick = {
+                        val scheduledIso = if (delayMinutes > 0) {
+                            java.time.Instant.now().plusSeconds(delayMinutes * 60L).toString()
+                        } else null
+                        repository.sendFacilitatorPushAlarm(
+                            circle.id,
+                            alarmTitle.trim(),
+                            alarmMessage.trim(),
+                            ringingAlarm,
+                            scheduledIso,
+                            ""
+                        )
+                        showFacilitatorAlarmDialog = false
+                    }
+                ) { Text(tr("পাঠান", "Send"), color = p.primary, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showFacilitatorAlarmDialog = false }) { Text(tr("বাতিল", "Cancel"), color = p.muted) }
             }
         )
     }

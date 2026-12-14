@@ -357,7 +357,7 @@ export default function QuizPublishConsoleCard({
           <div className="space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="font-bold text-slate-700">
-                কোহর্ট জমাদান: {submittedCount} / {Math.max(memberCount, submittedCount)} জন গবেষক জমা দিয়েছেন ({pct}%)
+                ব্যাচ জমাদান: {submittedCount} / {Math.max(memberCount, submittedCount)} জন গবেষক জমা দিয়েছেন ({pct}%)
               </span>
               <Pill tone={isCurrentlyReleased ? "emerald" : "amber"}>
                 {isCurrentlyReleased
