@@ -3054,6 +3054,8 @@ class SparcRepository(
                             isAutoScored = q.isAutoScored,
                             maxMarks = if (q.isAutoScored) 1 else 3,
                             promptBn = q.promptBn,
+                            promptEn = q.promptEn,
+                            bookPageRef = q.bookPageRef.ifBlank { existing?.defaultPageRefLabel() ?: "pp. 1–${parsed.totalPages.coerceAtLeast(1)}" },
                             options = q.options,
                             lockedCorrectAnswer = if (q.isAutoScored) q.correctAnswer else null,
                             explanationBn = q.explanationBn,
@@ -3241,13 +3243,15 @@ class SparcRepository(
         options: List<String>,
         correctAnswer: String,
         explanationBn: String,
-        modelPoints: List<String>
+        modelPoints: List<String>,
+        bookPageRef: String = ""
     ) {
         if (!_state.value.currentUser.role.isMentorOrAdmin) return
         if (promptBn.isBlank()) return
         val safeNo = chapterNo.coerceAtLeast(1)
         val cleanOpts = options.map { it.trim() }.filter { it.isNotBlank() }
         val cleanPts = modelPoints.map { it.trim() }.filter { it.isNotBlank() }
+        val cleanPageRef = bookPageRef.trim()
         val resolvedSec = if (isAutoScored) {
             sectionCode.uppercase().take(1).takeIf { it in listOf("A", "B", "C", "D", "E") } ?: "C"
         } else {
@@ -3291,6 +3295,8 @@ class SparcRepository(
                                 isAutoScored = isAutoScored,
                                 maxMarks = mappedMarks,
                                 promptBn = promptBn.trim(),
+                                promptEn = promptBn.trim(),
+                                bookPageRef = cleanPageRef.ifBlank { ch.defaultPageRefLabel() },
                                 options = effectiveOpts,
                                 lockedCorrectAnswer = if (isAutoScored) correctAnswer.trim() else null,
                                 explanationBn = explanationBn.trim(),
@@ -3322,7 +3328,8 @@ class SparcRepository(
                 options = cleanOpts,
                 correctAnswer = correctAnswer,
                 explanationBn = explanationBn,
-                modelPoints = cleanPts
+                modelPoints = cleanPts,
+                bookPageRef = cleanPageRef
             ).getOrThrow()
             syncFromSupabaseNow(silent = true)
         }
@@ -3645,6 +3652,8 @@ class SparcRepository(
                         isAutoScored = true,
                         maxMarks = 1,
                         promptBn = "Kemmis et al.-এর মতে প্র্যাকটিসকে ধরে রাখে এমন তিনটি মাত্রা কোনটি?",
+                        promptEn = "According to Kemmis et al., what are the three interrelated dimensions that compose a practice?",
+                        bookPageRef = "pp. 18–22",
                         options = listOf(
                             "Sayings, Doings, and Relatings",
                             "Inputs, Outputs, and Outcomes",
@@ -3662,6 +3671,8 @@ class SparcRepository(
                         isGenuinenessCheck = true,
                         maxMarks = 1,
                         promptBn = "বইয়ের ১ম অধ্যায় অনুযায়ী, CPAR শুধুমাত্র বহিরাগত বিশেষজ্ঞদের দ্বারা পরিচালিত হয়।",
+                        promptEn = "According to Chapter 1, CPAR is conducted exclusively by external experts with no role for local participants.",
+                        bookPageRef = "pp. 4–8",
                         options = listOf("সত্য (True)", "মিথ্যা (False)"),
                         lockedCorrectAnswer = "মিথ্যা (False)",
                         explanationBn = "CPAR-এ স্থানীয় অংশগ্রহণকারীরাই (Insiders) যৌথভাবে গবেষণা পরিচালনা করেন।"
@@ -3674,6 +3685,8 @@ class SparcRepository(
                         isAutoScored = false,
                         maxMarks = 3,
                         promptBn = "একটি বিভাগে শিক্ষার্থীদের সেমিনারে অংশগ্রহণ কমছে। Sayings, Doings ও Relatings ব্যবহার করে কীভাবে সমস্যাটি বিশ্লেষণ করবেন?",
+                        promptEn = "Suppose student participation in departmental seminars is dropping. How would you investigate this using Sayings, Doings, and Relatings?",
+                        bookPageRef = "pp. 23–30",
                         supervisorModelPoints = listOf(
                             "১ নম্বর: সেমিনার নিয়ে প্রচলিত ধারণা বা ভাষা (Sayings) চিহ্নিত করা",
                             "১ নম্বর: সময়সূচি ও কক্ষের পরিবেশ (Doings) মূল্যায়ন করা",
@@ -3681,7 +3694,8 @@ class SparcRepository(
                         )
                     )
                 ),
-                writingTaskPrompt = "আপনার পরিচিত কোনো শিক্ষা প্রতিষ্ঠান বা সামাজিক ক্ষেত্র থেকে ৫০০–৭০০ শব্দে একটি 'Felt-concern and site statement' লিখুন (৭ম অধ্যায়ে এটি পূর্ণাঙ্গ CPAR প্রপোজালে যুক্ত হবে)।"
+                writingTaskPrompt = "আপনার পরিচিত কোনো শিক্ষা প্রতিষ্ঠান বা সামাজিক ক্ষেত্র থেকে ৫০০–৭০০ শব্দে একটি 'Felt-concern and site statement' লিখুন (৭ম অধ্যায়ে এটি পূর্ণাঙ্গ CPAR প্রপোজালে যুক্ত হবে)।",
+                printedPages = "1-32"
             )
 
             val ch2 = ch1.copy(
@@ -3691,6 +3705,7 @@ class SparcRepository(
                 type = ChapterType.STANDARD,
                 totalPages = 24,
                 defaultReadingMinutes = 110,
+                printedPages = "33-56",
                 writingTaskPrompt = "আপনার নির্বাচিত সাইটের অংশগ্রহণকারীদের নিয়ে ৫০০–৭০০ শব্দে 'Reconnaissance & Public Sphere Plan' তৈরি করুন।"
             )
 

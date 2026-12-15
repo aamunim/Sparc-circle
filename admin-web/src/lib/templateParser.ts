@@ -4,6 +4,8 @@ export interface ParsedQuestion {
   is_auto_scored: boolean;
   section_code: string;
   prompt_bn: string;
+  prompt_en?: string;
+  book_page_ref?: string;
   options: string[];
   correct_answer: string;
   explanation_bn: string;
@@ -48,16 +50,19 @@ WORD_LIMIT: 400-600
 
 [FILL_BLANK | A]
 Q: সহজভাবে, থিসিস হলো একটি বর্ধিত __________।
+PAGE: p. 1
 ANS: যুক্তি|argument
 EXP: থিসিস হলো প্রমাণভিত্তিক একটি বর্ধিত যুক্তি (Extended argument)।
 
 [ONE_WORD | B]
 Q: স্পষ্ট ধারাবাহিকতাহীন এলোমেলো অনুচ্ছেদ বোঝাতে লেখক কোন শব্দ ব্যবহার করেন?
+PAGE: p. 155
 ANS: Microgarbling
 EXP: ধারাবাহিকতাহীন এলোমেলো লেখাকে Microgarbling বলা হয়।
 
 [MCQ | C]
 Q: একাডেমিক লিটারেচার রিভিউয়ের প্রধান উদ্দেশ্য কোনটি?
+PAGE: pp. 2–3
 OPT: শুধু বই ও প্রবন্ধের লম্বা তালিকা তৈরি করা
 OPT*: পূর্ববর্তী গবেষণার বিতর্ক বিশ্লেষণ করে Research Gap চিহ্নিত করা
 OPT: লেখকদের ব্যক্তিগত জীবনী আলোচনা করা
@@ -66,11 +71,13 @@ EXP: Research Gap চিহ্নিত করাই নতুন গবেষ�
 
 [TRUE_FALSE | D]
 Q: সব থিসিস অনুসরণ করে এমন একটিই অভিন্ন ছক বা কাঠামো আছে।
+PAGE: p. 1
 ANS: False
 EXP: মিথ্যা — বিষয় ও পদ্ধতি ভেদে প্রতিটি থিসিসের কাঠামো আলাদা হতে পারে।
 
 [MATCHING | E]
 Q: বাম ও ডান কলাম মেলান: (1) সাহিত্য পর্যালোচনা (2) পদ্ধতি নির্বাচন (3) লেখার মান (4) মৌলিক অবদান
+PAGE: pp. 2–4
 OPT: (a) আন্তর্জাতিক পাঠকসমাজের উপযোগী ভাষা
 OPT: (b) সামগ্রিক গবেষণার নতুন সংযোজন
 OPT: (c) পূর্ববর্তী কাজের সমালোচনামূলক মূল্যায়ন
@@ -80,12 +87,13 @@ EXP: প্রতিটি সঠিক জোড়ার জন্য ১ নম�
 
 [SHORT_ANSWER | F]
 Q: থিসিসের সংজ্ঞা এবং কেন এর মূল উদ্দেশ্য পরীক্ষায় উত্তীর্ণ হওয়া তা ব্যাখ্যা করুন।
+PAGE: pp. 1–2
 POINT: বর্ধিত যুক্তি ও যাচাইযোগ্য প্রমাণের উল্লেখ
 POINT: মৌলিক অবদানের ধারণা ব্যাখ্যা
 POINT: পণ্ডিত সমাজে প্রবেশের যোগ্যতা যাচাই
 EXP: মানব মেন্টর উপরের ৩টি পয়েন্টের ভিত্তিতে ০–৩ নম্বর দেবেন।`;
 
-export const AI_GENERATOR_PROMPT_BN = `তুমি একজন বিশ্ববিদ্যালয়ের গবেষণা শিক্ষক। সংযুক্ত বই/প্রবন্ধের অধ্যায়টি পড়ে হুবহু নিচের SPARC Standard 10-Type Exercise Template (.txt) ছকে বাংলায় ফ্ল্যাশ নোট, লার্নিং আউটকাম, রাইটিং প্রম্পট, শূন্যস্থান পূরণ [FILL_BLANK | A], এক কথায় উত্তর [ONE_WORD | B], বহুনির্বাচনী [MCQ | C], সত্য/মিথ্যা [TRUE_FALSE | D], মিলকরণ [MATCHING | E] এবং বিশ্লেষণী প্রশ্ন [SHORT_ANSWER | F] / [COMPARE | G] / [SCENARIO | H] / [CRITICAL_THINKING | J] তৈরি করে দাও। অতিরিক্ত কোনো ভূমিকা না লিখে শুধু নিচের ছকটি দাও:
+export const AI_GENERATOR_PROMPT_BN = `তুমি একজন বিশ্ববিদ্যালয়ের গবেষণা শিক্ষক। সংযুক্ত বই/প্রবন্ধের অধ্যায়টি পড়ে হুবহু নিচের SPARC Standard 10-Type Exercise Template (.txt) ছকে বাংলায় ফ্ল্যাশ নোট, লার্নিং আউটকাম, রাইটিং প্রম্পট, শূন্যস্থান পূরণ [FILL_BLANK | A], এক কথায় উত্তর [ONE_WORD | B], বহুনির্বাচনী [MCQ | C], সত্য/মিথ্যা [TRUE_FALSE | D], মিলকরণ [MATCHING | E] এবং বিশ্লেষণী প্রশ্ন [SHORT_ANSWER | F] / [COMPARE | G] / [SCENARIO | H] / [CRITICAL_THINKING | J] তৈরি করে দাও। প্রতিটি প্রশ্নে বইয়ের সংশ্লিষ্ট পৃষ্ঠা নম্বর PAGE: ট্যাগে উল্লেখ করো। অতিরিক্ত কোনো ভূমিকা না লিখে শুধু নিচের ছকটি দাও:
 
 CHAPTER_NO: 1
 CHAPTER_TITLE: অধ্যায় ১: [অধ্যায়ের শিরোনাম]
@@ -99,16 +107,19 @@ WORD_LIMIT: 400-600
 
 [FILL_BLANK | A]
 Q: [শূন্যস্থানে __________ রেখে বাক্য লিখুন]
+PAGE: [বইয়ের পৃষ্ঠা, যেমন p. 5 বা pp. 12-14]
 ANS: [সঠিক শব্দ|সমার্থক শব্দ]
 EXP: [সংক্ষিপ্ত ব্যাখ্যা]
 
 [ONE_WORD | B]
 Q: [এক কথায় উত্তর দেওয়ার প্রশ্ন]
+PAGE: [বইয়ের পৃষ্ঠা]
 ANS: [সঠিক শব্দ]
 EXP: [সংক্ষিপ্ত ব্যাখ্যা]
 
 [MCQ | C]
 Q: [বহুনির্বাচনী প্রশ্ন]
+PAGE: [বইয়ের পৃষ্ঠা]
 OPT: [ভুল অপশন]
 OPT*: [সঠিক অপশন]
 OPT: [ভুল অপশন]
@@ -117,11 +128,13 @@ EXP: [সংক্ষিপ্ত ব্যাখ্যা]
 
 [TRUE_FALSE | D]
 Q: [সত্য/মিথ্যা বিবৃতি]
+PAGE: [বইয়ের পৃষ্ঠা]
 ANS: True
 EXP: [সংক্ষিপ্ত ব্যাখ্যা]
 
 [MATCHING | E]
 Q: মেলান: (1) [আইটেম ১] (2) [আইটেম ২] (3) [আইটেম ৩] (4) [আইটেম ৪]
+PAGE: [বইয়ের পৃষ্ঠা]
 OPT: (a) [বিকল্প a]
 OPT: (b) [বিকল্প b]
 OPT: (c) [বিকল্প c]
@@ -131,6 +144,7 @@ EXP: প্রতিটি সঠিক জোড়ার জন্য ১ ন�
 
 [SCENARIO | H]
 Q: [বিশ্লেষণধর্মী কেস বা উন্মুক্ত প্রশ্ন]
+PAGE: [বইয়ের পৃষ্ঠা]
 POINT: [মূল্যায়ন পয়েন্ট ১]
 POINT: [মূল্যায়ন পয়েন্ট ২]
 POINT: [মূল্যায়ন পয়েন্ট ৩]
@@ -156,17 +170,21 @@ function parseJson(raw: string): ParsedTemplate {
   const strs = (a: any): string[] => (Array.isArray(a) ? a.filter((x) => typeof x === "string") : []);
   const questions: ParsedQuestion[] = (Array.isArray(o.questions) ? o.questions : [])
     .map((q: any) => {
-      const prompt = q.prompt ?? q.prompt_bn;
+      const prompt = q.prompt ?? q.prompt_bn ?? q.prompt_en;
       if (!prompt) return null;
       const isAuto = typeof q.is_auto_scored === "boolean" ? q.is_auto_scored : String(q.type ?? "MCQ").toUpperCase() !== "OPEN";
       const opts = strs(q.options);
+      const pageRef = String(q.book_page_ref ?? q.page_ref ?? q.page ?? "").trim();
+      const promptEn = String(q.prompt_en ?? "").trim();
       return {
         is_auto_scored: isAuto,
-        section_code: String(q.section ?? (isAuto ? "C" : "H")).toUpperCase().slice(0, 1),
+        section_code: String(q.section ?? q.section_code ?? (isAuto ? "C" : "H")).toUpperCase().slice(0, 1),
         prompt_bn: String(prompt),
+        ...(promptEn ? { prompt_en: promptEn } : {}),
+        ...(pageRef ? { book_page_ref: pageRef } : {}),
         options: isAuto ? opts : [],
         correct_answer: isAuto ? String(q.correct_answer ?? opts[0] ?? "") : "",
-        explanation_bn: String(q.explanation ?? ""),
+        explanation_bn: String(q.explanation ?? q.explanation_bn ?? ""),
         model_points: isAuto ? [] : strs(q.model_points),
       } as ParsedQuestion;
     })
@@ -203,6 +221,7 @@ function parseCsv(raw: string): ParsedTemplate {
           is_auto_scored: false,
           section_code: sec.toUpperCase().slice(0, 1),
           prompt_bn: cols[2],
+          ...(cols[7] ? { book_page_ref: cols[7] } : {}),
           options: [],
           correct_answer: "",
           explanation_bn: cols[6] ?? "",
@@ -214,6 +233,7 @@ function parseCsv(raw: string): ParsedTemplate {
           is_auto_scored: true,
           section_code: sec.toUpperCase().slice(0, 1),
           prompt_bn: cols[2],
+          ...(cols[8] ? { book_page_ref: cols[8] } : {}),
           options: opts,
           correct_answer: cols[6] || opts[0] || "",
           explanation_bn: cols[7] ?? "",
@@ -230,6 +250,8 @@ function parseText(raw: string): ParsedTemplate {
   let auto: boolean | null = null;
   let sec = "C";
   let prompt = "";
+  let promptEn = "";
+  let pageRef = "";
   let opts: string[] = [];
   let correct = "";
   let exp = "";
@@ -237,11 +259,19 @@ function parseText(raw: string): ParsedTemplate {
 
   const flush = () => {
     if (auto === null) return;
-    if (prompt.trim()) {
+    if (prompt.trim() || promptEn.trim()) {
+      const finalPrompt = (prompt || promptEn).trim();
+      let resolvedPage = pageRef.trim();
+      if (!resolvedPage) {
+        const m = finalPrompt.match(/\[((?:pp?\.?|পৃষ্ঠা|পৃ\.?|PDF)\s*[^\[\]]+)\]\s*$/i);
+        if (m) resolvedPage = m[1].trim();
+      }
       t.questions.push({
         is_auto_scored: auto,
         section_code: sec,
-        prompt_bn: prompt.trim(),
+        prompt_bn: finalPrompt,
+        ...(promptEn.trim() ? { prompt_en: promptEn.trim() } : {}),
+        ...(resolvedPage ? { book_page_ref: resolvedPage } : {}),
         options: auto ? [...opts] : [],
         correct_answer: auto ? correct || opts[0] || "" : "",
         explanation_bn: exp.trim(),
@@ -250,6 +280,8 @@ function parseText(raw: string): ParsedTemplate {
     }
     auto = null;
     prompt = "";
+    promptEn = "";
+    pageRef = "";
     opts = [];
     correct = "";
     exp = "";
@@ -264,6 +296,7 @@ function parseText(raw: string): ParsedTemplate {
       const parts = line.slice(1, -1).split("|").map((p) => p.trim());
       const kind = (parts[0] ?? "MCQ").toUpperCase();
       const explicitSec = (parts[1] ?? "").toUpperCase().slice(0, 1);
+      if (parts[2]) pageRef = parts[2];
       auto =
         !["OPEN", "CREATIVE", "SHORT_ANSWER", "SHORT", "COMPARE", "SCENARIO", "APPLICATION", "CRITICAL_THINKING", "CRITICAL"].includes(kind) &&
         !(explicitSec >= "F" && explicitSec <= "J");
@@ -296,7 +329,9 @@ function parseText(raw: string): ParsedTemplate {
     const val = line.slice(ci + 1).trim();
     if (!val) continue;
     if (auto !== null) {
-      if (["Q", "QUESTION", "PROMPT"].includes(key)) prompt = val;
+      if (["Q", "QUESTION", "PROMPT", "PROMPT_BN"].includes(key)) prompt = val;
+      else if (["EN", "Q_EN", "PROMPT_EN"].includes(key)) promptEn = val;
+      else if (["PAGE", "PAGE_REF", "BOOK_PAGE", "BOOK_PAGE_REF"].includes(key)) pageRef = val;
       else if (key === "OPT*") {
         opts.push(val);
         correct = val;

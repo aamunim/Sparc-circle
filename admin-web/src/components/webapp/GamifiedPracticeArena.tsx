@@ -998,8 +998,8 @@ export default function GamifiedPracticeArena({
                   {activeMode === "puzzle" ? "🧩 শব্দ-টাইল পাজল" : `প্রশ্ন ${qIndex + 1}/${playQueue.length}`}
                 </Pill>
                 {currentQ.book_page_ref && (
-                  <span className="text-[11px] font-bold text-slate-500">
-                    📖 রেফারেন্স উপলব্ধ
+                  <span className="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-amber-50 border border-amber-300 text-amber-950">
+                    📖 {currentQ.book_page_ref}
                   </span>
                 )}
               </div>

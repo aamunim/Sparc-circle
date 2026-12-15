@@ -489,8 +489,25 @@ data class ChapterItem(
     val answerPublishAtLabel: String = "",
     val quizTimeLimitMinutes: Int = 0,
     val shuffleOptions: Boolean = false,
-    val arcadeEnabled: Boolean = true
+    val arcadeEnabled: Boolean = true,
+    val printedPages: String = "",
+    val pdfPages: String = ""
 ) {
+    fun defaultPageRefLabel(): String {
+        val p = printedPages.trim()
+        val pdf = pdfPages.trim().removePrefix("PDF").removePrefix("pdf").trim()
+        return when {
+            p.isNotBlank() && pdf.isNotBlank() -> {
+                val pLbl = if (p.startsWith("p.", ignoreCase = true) || p.startsWith("pp.", ignoreCase = true)) p else "pp. $p"
+                "$pLbl (PDF $pdf)"
+            }
+            p.isNotBlank() -> {
+                if (p.startsWith("p.", ignoreCase = true) || p.startsWith("pp.", ignoreCase = true)) p else "pp. $p"
+            }
+            else -> "pp. 1–${totalPages.coerceAtLeast(1)}"
+        }
+    }
+
     fun isAnswerReleased(nowMs: Long = System.currentTimeMillis()): Boolean =
         quizMode != QuizReleaseMode.DELAYED_PUBLISH ||
             answerKeyPublished ||

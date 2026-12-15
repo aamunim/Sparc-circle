@@ -1135,4 +1135,36 @@ class SparcDomainEngineTest {
             assertNotNull(repo.state.value.pendingBatchUnlockPrompt)
         }
     }
+
+    @Test
+    fun `v5_2_1 every exercise question carries bookPageRef, chapter fallback formats printed and PDF pages, and template parser reads PAGE tags`() {
+        val repo = org.sparc.studycircle.core.data.SparcRepository(
+            supabaseClient = org.sparc.studycircle.core.data.SupabaseRestClient("", ""),
+            useSeedFixtures = true
+        )
+        val ch1 = repo.state.value.books.first().chapters.first()
+        assertEquals("pp. 1-32", ch1.defaultPageRefLabel())
+        assertTrue(ch1.questions.all { it.bookPageRef.isNotBlank() })
+
+        val withPdf = ch1.copy(printedPages = "17-37", pdfPages = "29-49")
+        assertEquals("pp. 17-37 (PDF 29-49)", withPdf.defaultPageRefLabel())
+
+        val rawTpl = """
+            CHAPTER_NO: 3
+            CHAPTER_TITLE: Mechanics of Writing
+            TOTAL_PAGES: 21
+            [MCQ | C]
+            Q: Which tool manages citations automatically?
+            PAGE: pp. 21-23
+            OPT*: Zotero / BibTeX
+            OPT: Paint
+            [OPEN | F | pp. 35-37]
+            Q: Explain how to avoid plagiarism.
+            POINT: Cite every source
+        """.trimIndent()
+        val parsed = ExerciseTemplateParser.parse(rawTpl).getOrThrow()
+        assertEquals(2, parsed.questions.size)
+        assertEquals("pp. 21-23", parsed.questions[0].bookPageRef)
+        assertEquals("pp. 35-37", parsed.questions[1].bookPageRef)
+    }
 }

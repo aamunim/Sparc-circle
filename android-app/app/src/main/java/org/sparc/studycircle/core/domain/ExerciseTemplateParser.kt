@@ -7,6 +7,8 @@ data class ParsedQuestionDraft(
     val isAutoScored: Boolean,
     val sectionCode: String,
     val promptBn: String,
+    val promptEn: String = "",
+    val bookPageRef: String = "",
     val options: List<String> = emptyList(),
     val correctAnswer: String = "",
     val explanationBn: String = "",
@@ -29,6 +31,7 @@ data class ParsedExerciseTemplate(
 object ExerciseTemplateParser {
 
     private val json = Json { ignoreUnknownKeys = true }
+    private val trailingPageRegex = Regex("\\[((?:pp?\\.?|পৃষ্ঠা|পৃ\\.?|PDF)\\s*[^\\[\\]]+)]\\s*$", RegexOption.IGNORE_CASE)
 
     fun generateSampleTemplate(lang: String = "bn"): String = if (lang == "en") {
         """# SPARC Standard Exercise Template (.txt / .md)
@@ -47,6 +50,7 @@ WORD_LIMIT: 400-600
 
 [MCQ | C]
 Q: What is the primary purpose of a scholarly literature review?
+PAGE: pp. 2-4
 OPT: Listing every book ever written on a broad topic
 OPT*: Synthesizing existing debates to identify a clear research gap
 OPT: Summarizing author biographies
@@ -54,12 +58,14 @@ EXP: Identifying a research gap anchors the contribution of your study.
 
 [MCQ | D]
 Q: Qualitative inquiry prioritizes contextual depth over purely numerical generalization.
+PAGE: p. 7
 OPT*: True
 OPT: False
 EXP: Qualitative designs explore lived practices, meanings, and mechanisms in depth.
 
 [OPEN | H]
 Q: How would you design an ethical preliminary field observation in your department based on this reading?
+PAGE: pp. 14-18
 POINT: 1 pt: Clearly define the site and insider participants
 POINT: 1 pt: Specify observation focus and note-taking protocol
 POINT: 1 pt: Address informed consent and participant privacy
@@ -81,6 +87,7 @@ WORD_LIMIT: 400-600
 
 [MCQ | C]
 Q: একাডেমিক লিটারেচার রিভিউয়ের প্রধান উদ্দেশ্য কোনটি?
+PAGE: pp. 2-4
 OPT: শুধু বই ও প্রবন্ধের লম্বা তালিকা তৈরি করা
 OPT*: পূর্ববর্তী গবেষণার বিতর্ক বিশ্লেষণ করে Research Gap চিহ্নিত করা
 OPT: লেখকদের ব্যক্তিগত জীবনী আলোচনা করা
@@ -88,12 +95,14 @@ EXP: Research Gap চিহ্নিত করাই নতুন গবেষ�
 
 [MCQ | D]
 Q: গুণগত গবেষণায় (Qualitative Research) স্থানীয় প্রেক্ষাপট ও অংশগ্রহণকারীদের অভিজ্ঞতার গভীরতাকে গুরুত্ব দেওয়া হয়।
+PAGE: p. 7
 OPT*: সত্য (True)
 OPT: মিথ্যা (False)
 EXP: গুণগত গবেষণা মানুষের আচরণ ও সামাজিক প্রেক্ষাপটের গভীর অর্থ অনুসন্ধান করে।
 
 [OPEN | H]
 Q: এই প্রবন্ধের পদ্ধতির আলোকে আপনার বিভাগে একটি প্রাথমিক ফিল্ড পর্যবেক্ষণ কীভাবে পরিকল্পনা করবেন?
+PAGE: pp. 14-18
 POINT: ১ পয়েন্ট: গবেষণা ক্ষেত্র (Site) ও অংশগ্রহণকারী চিহ্নিত করা
 POINT: ১ পয়েন্ট: পর্যবেক্ষণ ও ফিল্ড নোট নেওয়ার নিয়ম উল্লেখ করা
 POINT: ১ পয়েন্ট: গবেষণার নৈতিক সম্মতি (Informed Consent) নিশ্চিত করা
@@ -103,7 +112,7 @@ EXP: সুপারভাইজার / মানব মেন্টর উপ�
     fun generateAiPrompt(lang: String = "bn", chapterNo: Int = 1, bookTitle: String = ""): String {
         val titleHint = if (bookTitle.isNotBlank()) " ($bookTitle)" else ""
         return if (lang == "en") {
-            """You are an Academic Curriculum Designer for SPARC Study Circle. Read the attached PDF chapter$titleHint carefully and output exercises STRICTLY in the exact format below (no extra commentary outside the format):
+            """You are an Academic Curriculum Designer for SPARC Study Circle. Read the attached PDF chapter$titleHint carefully and output exercises STRICTLY in the exact format below (include PAGE: reference on every question):
 
 CHAPTER_NO: $chapterNo
 CHAPTER_TITLE: Chapter $chapterNo: [Concise Chapter Title]
@@ -120,6 +129,7 @@ WORD_LIMIT: 400-600
 # Generate 6-10 MCQs across sections A..E (mark the single correct option with OPT*)
 [MCQ | C]
 Q: [Question text]
+PAGE: [Book page e.g. p. 12 or pp. 14-16]
 OPT: [Wrong option]
 OPT*: [Correct option]
 OPT: [Wrong option]
@@ -129,12 +139,13 @@ EXP: [1-sentence explanation]
 # Generate 2-4 Open-Ended analytical questions across sections F..J (0-3 rubric points)
 [OPEN | H]
 Q: [Scenario or analytical question]
+PAGE: [Book page e.g. pp. 18-20]
 POINT: 1 pt: [Criterion 1]
 POINT: 1 pt: [Criterion 2]
 POINT: 1 pt: [Criterion 3]
 EXP: Evaluated 0-3 by human Study Circle Mentor."""
         } else {
-            """আপনি SPARC Study Circle-এর একাডেমিক কারিকুলাম ডিজাইনার। সংযুক্ত PDF অধ্যায়টি$titleHint মনোযোগ দিয়ে পড়ে ঠিক নিচের ফরম্যাটে (অতিরিক্ত কোনো ভূমিকা ছাড়া হুবহু এই ট্যাগগুলোতে) বাংলায় ফ্ল্যাশ নোট, রাইটিং টাস্ক এবং অনুশীলনী তৈরি করে দিন:
+            """আপনি SPARC Study Circle-এর একাডেমিক কারিকুলাম ডিজাইনার। সংযুক্ত PDF অধ্যায়টি$titleHint মনোযোগ দিয়ে পড়ে ঠিক নিচের ফরম্যাটে (প্রতিটি প্রশ্নে বইয়ের সংশ্লিষ্ট পৃষ্ঠা PAGE: ট্যাগসহ) বাংলায় ফ্ল্যাশ নোট, রাইটিং টাস্ক এবং অনুশীলনী তৈরি করে দিন:
 
 CHAPTER_NO: $chapterNo
 CHAPTER_TITLE: অধ্যায় $chapterNo: [অধ্যায়ের সংক্ষিপ্ত শিরোনাম]
@@ -151,6 +162,7 @@ WORD_LIMIT: 400-600
 # ৬–১০টি বহুনির্বাচনী প্রশ্ন (A..E সেকশন, সঠিক উত্তরের আগে OPT* দিন):
 [MCQ | C]
 Q: [প্রশ্ন]
+PAGE: [বইয়ের পৃষ্ঠা নম্বর, যেমন p. 12 বা pp. 14-16]
 OPT: [ভুল অপশন]
 OPT*: [সঠিক অপশন]
 OPT: [ভুল অপশন]
@@ -160,6 +172,7 @@ EXP: [১ বাক্যে ব্যাখ্যা]
 # ২–৪টি সৃজনশীল/বিশ্লেষণমূলক প্রশ্ন (F..J সেকশন, মেন্টরের জন্য ৩টি পয়েন্ট রুব্রিকসহ):
 [OPEN | H]
 Q: [দৃশ্যপট বা বিশ্লেষণমূলক প্রশ্ন]
+PAGE: [বইয়ের পৃষ্ঠা নম্বর]
 POINT: ১ পয়েন্ট: [মানদণ্ড ১]
 POINT: ১ পয়েন্ট: [মানদণ্ড ২]
 POINT: ১ পয়েন্ট: [মানদণ্ড ৩]
@@ -201,18 +214,28 @@ EXP: মানব মেন্টর উপরের ৩টি পয়েন্�
         val parsedQs = qArr.mapNotNull { el ->
             val o = el.jsonObject
             val prompt = o["prompt"]?.jsonPrimitive?.contentOrNull
-                ?: o["prompt_bn"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                ?: o["prompt_bn"]?.jsonPrimitive?.contentOrNull
+                ?: o["prompt_en"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+            val promptEn = o["prompt_en"]?.jsonPrimitive?.contentOrNull ?: ""
+            val pageRef = o["book_page_ref"]?.jsonPrimitive?.contentOrNull
+                ?: o["page_ref"]?.jsonPrimitive?.contentOrNull
+                ?: o["page"]?.jsonPrimitive?.contentOrNull ?: ""
             val isAuto = o["is_auto_scored"]?.jsonPrimitive?.booleanOrNull
                 ?: ((o["type"]?.jsonPrimitive?.contentOrNull ?: "MCQ").uppercase() != "OPEN")
-            val sec = o["section"]?.jsonPrimitive?.contentOrNull ?: if (isAuto) "C" else "H"
+            val sec = o["section"]?.jsonPrimitive?.contentOrNull
+                ?: o["section_code"]?.jsonPrimitive?.contentOrNull
+                ?: if (isAuto) "C" else "H"
             val opts = o["options"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull } ?: emptyList()
             val ans = o["correct_answer"]?.jsonPrimitive?.contentOrNull ?: opts.firstOrNull().orEmpty()
-            val exp = o["explanation"]?.jsonPrimitive?.contentOrNull ?: ""
+            val exp = o["explanation"]?.jsonPrimitive?.contentOrNull
+                ?: o["explanation_bn"]?.jsonPrimitive?.contentOrNull ?: ""
             val pts = o["model_points"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull } ?: emptyList()
             ParsedQuestionDraft(
                 isAutoScored = isAuto,
                 sectionCode = sec,
                 promptBn = prompt,
+                promptEn = promptEn,
+                bookPageRef = pageRef.trim(),
                 options = opts,
                 correctAnswer = ans,
                 explanationBn = exp,
@@ -249,10 +272,12 @@ EXP: মানব মেন্টর উপরের ৩টি পয়েন্�
                     if (qType == "OPEN") {
                         val pts = cols.drop(3).take(3).filter { it.isNotBlank() }
                         val exp = cols.getOrNull(6) ?: ""
+                        val pageRef = cols.getOrNull(7) ?: ""
                         questions += ParsedQuestionDraft(
                             isAutoScored = false,
                             sectionCode = sec,
                             promptBn = prompt,
+                            bookPageRef = pageRef,
                             explanationBn = exp,
                             modelPoints = pts
                         )
@@ -261,10 +286,12 @@ EXP: মানব মেন্টর উপরের ৩টি পয়েন্�
                             .filter { it.isNotBlank() }
                         val ans = cols.getOrNull(6)?.takeIf { it.isNotBlank() } ?: opts.firstOrNull().orEmpty()
                         val exp = cols.getOrNull(7) ?: ""
+                        val pageRef = cols.getOrNull(8) ?: ""
                         questions += ParsedQuestionDraft(
                             isAutoScored = true,
                             sectionCode = sec,
                             promptBn = prompt,
+                            bookPageRef = pageRef,
                             options = opts,
                             correctAnswer = ans,
                             explanationBn = exp
@@ -291,6 +318,8 @@ EXP: মানব মেন্টর উপরের ৩টি পয়েন্�
         var currentBlockIsAuto: Boolean? = null
         var currentSection = "C"
         var currentPrompt = ""
+        var currentPromptEn = ""
+        var currentPageRef = ""
         var currentOptions = mutableListOf<String>()
         var currentCorrect = ""
         var currentExp = ""
@@ -298,12 +327,18 @@ EXP: মানব মেন্টর উপরের ৩টি পয়েন্�
 
         fun flushQuestion() {
             val auto = currentBlockIsAuto ?: return
-            if (currentPrompt.isNotBlank()) {
+            val finalPrompt = currentPrompt.ifBlank { currentPromptEn }.trim()
+            if (finalPrompt.isNotBlank()) {
                 val resolvedAns = currentCorrect.ifBlank { currentOptions.firstOrNull().orEmpty() }
+                val resolvedPage = currentPageRef.trim().ifBlank {
+                    trailingPageRegex.find(finalPrompt)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                }
                 questions += ParsedQuestionDraft(
                     isAutoScored = auto,
                     sectionCode = currentSection,
-                    promptBn = currentPrompt.trim(),
+                    promptBn = finalPrompt,
+                    promptEn = currentPromptEn.trim(),
+                    bookPageRef = resolvedPage,
                     options = if (auto) currentOptions.toList() else emptyList(),
                     correctAnswer = if (auto) resolvedAns else "",
                     explanationBn = currentExp.trim(),
@@ -312,6 +347,8 @@ EXP: মানব মেন্টর উপরের ৩টি পয়েন্�
             }
             currentBlockIsAuto = null
             currentPrompt = ""
+            currentPromptEn = ""
+            currentPageRef = ""
             currentOptions = mutableListOf()
             currentCorrect = ""
             currentExp = ""
@@ -327,8 +364,15 @@ EXP: মানব মেন্টর উপরের ৩টি পয়েন্�
                 val inner = line.removeSurrounding("[", "]")
                 val parts = inner.split("|").map { it.trim() }
                 val kind = parts.firstOrNull()?.uppercase() ?: "MCQ"
-                currentBlockIsAuto = kind != "OPEN" && kind != "CREATIVE" && kind != "SCENARIO"
-                currentSection = parts.getOrNull(1)?.uppercase()?.take(1)
+                val explicitSec = parts.getOrNull(1)?.uppercase()?.take(1).orEmpty()
+                if (!parts.getOrNull(2).isNullOrBlank()) {
+                    currentPageRef = parts[2]
+                }
+                currentBlockIsAuto = kind !in setOf(
+                    "OPEN", "CREATIVE", "SHORT_ANSWER", "SHORT", "COMPARE",
+                    "SCENARIO", "APPLICATION", "CRITICAL_THINKING", "CRITICAL"
+                ) && explicitSec !in listOf("F", "G", "H", "I", "J")
+                currentSection = explicitSec.takeIf { it in "A".."J" && it.length == 1 }
                     ?: if (currentBlockIsAuto == true) "C" else "H"
                 return@forEach
             }
@@ -341,7 +385,9 @@ EXP: মানব মেন্টর উপরের ৩টি পয়েন্�
 
             if (currentBlockIsAuto != null) {
                 when (key) {
-                    "Q", "QUESTION", "PROMPT" -> currentPrompt = value
+                    "Q", "QUESTION", "PROMPT", "PROMPT_BN" -> currentPrompt = value
+                    "EN", "Q_EN", "PROMPT_EN" -> currentPromptEn = value
+                    "PAGE", "PAGE_REF", "BOOK_PAGE", "BOOK_PAGE_REF" -> currentPageRef = value
                     "OPT*" -> {
                         currentOptions += value
                         currentCorrect = value

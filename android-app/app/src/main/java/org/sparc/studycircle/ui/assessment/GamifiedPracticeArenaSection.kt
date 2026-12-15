@@ -636,12 +636,33 @@ fun GamifiedPracticeArenaSection(
                     }
                 }
 
+                val arenaPageRef = curQ.bookPageRef.trim().ifBlank { chapter.defaultPageRefLabel() }
+                if (arenaPageRef.isNotBlank()) {
+                    Surface(shape = RoundedCornerShape(50), color = p.accentSoft) {
+                        Text(
+                            text = "📖 ${tr("বইয়ের পৃষ্ঠা:", "Book Page:")} $arenaPageRef",
+                            color = p.accentText,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+
+                val leadArenaPrompt = curQ.promptEn.trim().ifBlank { curQ.promptBn.trim() }
                 Text(
-                    text = curQ.promptBn.ifBlank { curQ.promptEn },
+                    text = leadArenaPrompt,
                     style = MaterialTheme.typography.titleMedium,
                     color = p.text,
                     fontWeight = FontWeight.ExtraBold
                 )
+                if (curQ.promptEn.isNotBlank() && curQ.promptBn.isNotBlank() && curQ.promptEn.trim() != curQ.promptBn.trim()) {
+                    Text(
+                        text = curQ.promptBn.trim(),
+                        fontSize = 12.5.sp,
+                        color = p.muted.copy(alpha = 0.78f)
+                    )
+                }
 
                 if (hintMessage.isNotBlank()) {
                     Surface(shape = RoundedCornerShape(10.dp), color = Color(0xFFFEF3C7), modifier = Modifier.fillMaxWidth()) {

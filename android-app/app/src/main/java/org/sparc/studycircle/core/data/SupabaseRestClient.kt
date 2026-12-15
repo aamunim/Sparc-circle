@@ -541,7 +541,9 @@ class SupabaseRestClient(
                     answerPublishAtLabel = publishReadable,
                     quizTimeLimitMinutes = rawTimeLimit,
                     shuffleOptions = rawShuffle,
-                    arcadeEnabled = o["arcade_enabled"]?.jsonPrimitive?.booleanOrNull ?: true
+                    arcadeEnabled = o["arcade_enabled"]?.jsonPrimitive?.booleanOrNull ?: true,
+                    printedPages = o["printed_pages"]?.jsonPrimitive?.contentOrNull ?: "",
+                    pdfPages = o["pdf_pages"]?.jsonPrimitive?.contentOrNull ?: ""
                 )
             }.groupBy({ it.first }, { it.second })
 
@@ -1344,7 +1346,9 @@ class SupabaseRestClient(
         options: List<String>,
         correctAnswer: String,
         explanationBn: String,
-        modelPoints: List<String>
+        modelPoints: List<String>,
+        bookPageRef: String = "",
+        promptEn: String = ""
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             check(hasAuthenticatedUser && isUuid(bookId))
@@ -1360,6 +1364,8 @@ class SupabaseRestClient(
                     put("p_correct_answer", correctAnswer.trim())
                     put("p_explanation_bn", explanationBn.trim())
                     put("p_model_points", JsonArray(modelPoints.map { JsonPrimitive(it) }))
+                    put("p_book_page_ref", bookPageRef.trim())
+                    put("p_prompt_en", promptEn.trim())
                 }
             ).jsonObject
             res["question_id"]?.jsonPrimitive?.content ?: ""
@@ -1934,6 +1940,8 @@ class SupabaseRestClient(
                             put("is_auto_scored", q.isAutoScored)
                             put("section_code", q.sectionCode)
                             put("prompt_bn", q.promptBn)
+                            if (q.promptEn.isNotBlank()) put("prompt_en", q.promptEn)
+                            if (q.bookPageRef.isNotBlank()) put("book_page_ref", q.bookPageRef)
                             put("options", JsonArray(q.options.map { JsonPrimitive(it) }))
                             put("correct_answer", q.correctAnswer)
                             put("explanation_bn", q.explanationBn)

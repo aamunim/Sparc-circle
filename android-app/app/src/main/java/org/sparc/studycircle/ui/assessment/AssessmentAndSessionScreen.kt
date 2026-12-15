@@ -1243,6 +1243,7 @@ private fun QuizAndCalibrationView(
                     TemplateExerciseQuestionCard(
                         q = activeQuestion,
                         displayNo = safeQIdx + 1,
+                        chapterFallbackPageRef = chapter.defaultPageRefLabel(),
                         currentAnswer = curAns,
                         isLocked = chapterLocked || isIndividuallySubmitted,
                         showUnlockedKey = isSubmitted && isAnswerReleased && !reattemptMode,
@@ -1355,6 +1356,7 @@ private fun QuizAndCalibrationView(
                         TemplateExerciseQuestionCard(
                             q = q,
                             displayNo = displayNoById[q.id] ?: q.questionNo,
+                            chapterFallbackPageRef = chapter.defaultPageRefLabel(),
                             currentAnswer = curAns,
                             isLocked = lockedInput || isIndividuallySubmitted,
                             showUnlockedKey = isSubmitted && isAnswerReleased && !reattemptMode,
@@ -1407,6 +1409,7 @@ private fun QuizAndCalibrationView(
                         TemplateExerciseQuestionCard(
                             q = q,
                             displayNo = displayNoById[q.id] ?: q.questionNo,
+                            chapterFallbackPageRef = chapter.defaultPageRefLabel(),
                             currentAnswer = curAns,
                             isLocked = isSubmitted || isIndividuallySubmitted,
                             showUnlockedKey = isSubmitted && isAnswerReleased,
@@ -1607,6 +1610,7 @@ private fun QuizAndCalibrationView(
                     TemplateExerciseQuestionCard(
                         q = q,
                         displayNo = idx + 1,
+                        chapterFallbackPageRef = chapter.defaultPageRefLabel(),
                         currentAnswer = draftAnswers[q.id].orEmpty(),
                         isLocked = true,
                         showUnlockedKey = false,
@@ -1826,6 +1830,7 @@ private fun QuizAndCalibrationView(
                                 TemplateExerciseQuestionCard(
                                     q = q,
                                     displayNo = displayNoById[q.id] ?: (idx + 1),
+                                    chapterFallbackPageRef = chapter.defaultPageRefLabel(),
                                     currentAnswer = draftAnswers[q.id].orEmpty(),
                                     isLocked = true,
                                     showUnlockedKey = true,
@@ -1866,6 +1871,7 @@ private fun QuizAndCalibrationView(
 private fun TemplateExerciseQuestionCard(
     q: AssessmentQuestion,
     displayNo: Int = q.questionNo,
+    chapterFallbackPageRef: String = "",
     currentAnswer: String,
     isLocked: Boolean,
     showUnlockedKey: Boolean,
@@ -1883,6 +1889,16 @@ private fun TemplateExerciseQuestionCard(
     val meta = remember(q.id, q.categoryLabel, q.sectionCode, q.options.size) { resolveQuestionMeta(q) }
     val primaryBn = remember(q.id, q.promptBn, q.promptEn, q.bookPageRef) { cleanQuestionPromptBn(q) }
     val showEn = q.promptEn.isNotBlank() && q.promptEn.trim() != primaryBn.trim()
+    val effectivePageRef = remember(q.id, q.bookPageRef, q.promptBn, q.promptEn, chapterFallbackPageRef) {
+        val direct = q.bookPageRef.trim()
+        if (direct.isNotBlank()) {
+            direct
+        } else {
+            val m = Regex("\\[((?:pp?\\.?|পৃষ্ঠা|পৃ\\.?|PDF)\\s*[^\\[\\]]+)]", RegexOption.IGNORE_CASE)
+                .find("${q.promptBn} ${q.promptEn}")
+            m?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() } ?: chapterFallbackPageRef.trim()
+        }
+    }
 
     val displayedOptions = remember(q.id, q.options, shuffleOptions, shuffleSeed) {
         if (shuffleOptions && meta.key == "mcq" && q.options.size > 1) {
@@ -1929,16 +1945,26 @@ private fun TemplateExerciseQuestionCard(
                     modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                 )
             }
+            if (effectivePageRef.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = p.accentSoft,
+                    border = BorderStroke(0.8.dp, p.accentText.copy(alpha = 0.25f))
+                ) {
+                    Text(
+                        "📖 ${tr("বইয়ের পৃষ্ঠা:", "Book Page:")} $effectivePageRef",
+                        color = p.accentText,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                    )
+                }
+            }
             Surface(shape = RoundedCornerShape(50), color = p.cardAlt, border = BorderStroke(0.5.dp, p.border)) {
                 Text(diffBadge, color = p.text, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
             }
             Surface(shape = RoundedCornerShape(50), color = p.cardAlt, border = BorderStroke(0.5.dp, p.border)) {
                 Text(domainBadge, color = p.text, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
-            }
-            if (q.bookPageRef.isNotBlank()) {
-                Surface(shape = RoundedCornerShape(50), color = p.accentSoft) {
-                    Text("📖 ${q.bookPageRef}", color = p.accentText, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
-                }
             }
             Surface(shape = RoundedCornerShape(50), color = p.cardAlt, border = BorderStroke(0.5.dp, p.border)) {
                 Text(tr("মান: ${q.maxMarks}", "Marks: ${q.maxMarks}"), color = p.text, fontSize = 10.5.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
@@ -3415,6 +3441,7 @@ private fun CustomQuizQuestionBuilderSheet(
     var isAutoScored by remember { mutableStateOf(true) }
     var sectionCode by remember { mutableStateOf("A") }
     var promptBn by remember { mutableStateOf("") }
+    var bookPageRefInput by remember { mutableStateOf(chapter.defaultPageRefLabel()) }
     var opt1 by remember { mutableStateOf("") }
     var opt2 by remember { mutableStateOf("") }
     var opt3 by remember { mutableStateOf("") }
@@ -3594,6 +3621,15 @@ private fun CustomQuizQuestionBuilderSheet(
             }
 
             OutlinedTextField(
+                value = bookPageRefInput,
+                onValueChange = { bookPageRefInput = it.take(60) },
+                label = { Text(tr("📖 বইয়ের পৃষ্ঠা নম্বর (যেমন: p. 18 বা pp. 21-24)", "📖 Book Page Reference (e.g. p. 18 or pp. 21-24)")) },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            OutlinedTextField(
                 value = explanationBn,
                 onValueChange = { explanationBn = it },
                 label = { Text(tr("Answer Key ব্যাখ্যা (ঐচ্ছিক)", "Answer Key Explanation (Optional)")) },
@@ -3641,7 +3677,8 @@ private fun CustomQuizQuestionBuilderSheet(
                         options = opts,
                         correctAnswer = chosenAns,
                         explanationBn = explanationBn,
-                        modelPoints = modelPointsRaw.lines()
+                        modelPoints = modelPointsRaw.lines(),
+                        bookPageRef = bookPageRefInput
                     )
                     onDismiss()
                 }

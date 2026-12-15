@@ -1035,6 +1035,25 @@ export default function WebPracticeAndLive({
         ? isBn ? "🛠️ প্রায়োগিক" : "🛠️ Practical"
         : isBn ? "📘 তাত্ত্বিক" : "📘 Theoretical";
 
+    const effectivePageRef = (() => {
+      const direct = (q.bookPageRef ?? "").trim();
+      if (direct) return direct;
+      const fromPrompt = `${q.promptBn ?? ""} ${q.promptEn ?? ""}`.match(
+        /\[((?:pp?\.?|পৃষ্ঠা|পৃ\.?|PDF)\s*[^\[\]]+)\]/i
+      );
+      if (fromPrompt?.[1]) return fromPrompt[1].trim();
+      const printed = (activeChapter?.printedPages ?? "").trim();
+      const pdf = (activeChapter?.pdfPages ?? "").trim();
+      if (printed && pdf) {
+        const pLbl = /^pp?\./i.test(printed) ? printed : `pp. ${printed}`;
+        const pdfClean = pdf.replace(/^PDF\s*/i, "");
+        return `${pLbl} (PDF ${pdfClean})`;
+      }
+      if (printed) return /^pp?\./i.test(printed) ? printed : `pp. ${printed}`;
+      if (activeChapter?.totalPages) return `pp. 1–${Math.max(1, activeChapter.totalPages)}`;
+      return "";
+    })();
+
     const displayOptions =
       cat === "mcq" && activeChapter?.shuffleOptions
         ? deterministicShuffle(q.options, `${myUid || "guest"}:${q.id}`)
@@ -1051,17 +1070,17 @@ export default function WebPracticeAndLive({
               <Pill tone={q.isAutoScored ? "emerald" : "blue"}>
                 {meta.emoji} {isBn ? `অংশ ${q.sectionCode}: ${meta.bn}` : `Sec ${q.sectionCode}: ${meta.en}`}
               </Pill>
+              {effectivePageRef && (
+                <span className="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-amber-50 border border-amber-300 text-amber-950">
+                  📖 {isBn ? `বইয়ের পৃষ্ঠা: ${effectivePageRef}` : `Book Page: ${effectivePageRef}`}
+                </span>
+              )}
               <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-50 border border-slate-200 text-slate-700">
                 {diffLabel}
               </span>
               <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-50 border border-slate-200 text-slate-700">
                 {domainLabel}
               </span>
-              {q.bookPageRef && (
-                <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-50 border border-amber-200 text-amber-950">
-                  📖 {q.bookPageRef}
-                </span>
-              )}
             </div>
 
             <div className="flex items-center gap-2">
