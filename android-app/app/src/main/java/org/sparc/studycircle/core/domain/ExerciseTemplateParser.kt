@@ -180,6 +180,33 @@ EXP: মানব মেন্টর উপরের ৩টি পয়েন্�
         }
     }
 
+    fun generateMasterBookXlsxAiPrompt(bookTitle: String = "", author: String = ""): String {
+        val ctxBlock = buildString {
+            if (bookTitle.isNotBlank() || author.isNotBlank()) {
+                appendLine()
+                appendLine("TARGET BOOK CONTEXT:")
+                if (bookTitle.isNotBlank()) appendLine("- Book Title: $bookTitle")
+                if (author.isNotBlank()) appendLine("- Author(s): $author")
+            }
+        }
+        return """You are an expert University Research Pedagogy Designer and Python (`openpyxl`) Workbook Architect for the **SPARC Study Circle** platform.
+
+I am attaching a book PDF (and optionally `SPARC_Book_Upload_Template.xlsx`). Read the book chapter-by-chapter and generate a **complete, production-ready 7-Sheet Excel Workbook (`.xlsx`)** following the exact assessment pedagogy used in SPARC's flagship books (*How to Write a Better Thesis* and *Doctoral Proposal Writing*).$ctxBlock
+1) Exact 7 Sheets in order (Row 4 = Headers, Row 5+ = Data):
+   • `0_Summary_&_Guide`
+   • `1_Book_&_Circle_Config` (Col C = `App DB Key (For Dev)`, Col D = `Value`; keys: `book_title`, `authors`, `publisher_info`, `isbn_doi`, `category`, `pdf_url`, `cover_url`, `total_chapters`, `suggested_pace`, `ownership_type`, `mentor_name`, `registration_fee_bdt`, `batch_fee_bdt`, `commission_rate_percent`, `is_first_chapter_free`, `circle_access`, `min_members_to_start`, `max_members_limit`, `progress_mode`, `rules_source`, `pass_mark_percent`, `red_flag_percent`, `reattempt_wait_hours`, `group_threshold_percent`, `max_session_interval_days`, `poke_sender_limit_daily`, `quiet_hours`, `practical_submission_mode`, `quiz_mode`, `arcade_enabled`, `promo_badge_bn`, `promo_badge_en`, `promo_headline_bn`, `promo_headline_en`)
+   • `2_Chapters_&_Settings` (`A: Chapter_No` | `B: Chapter_Title_EN` | `C: Chapter_Title_BN` | `D: Chapter_Type` [`Standard`/`Long`/`Short`] | `E: Printed_Pages` | `F: PDF_Pages` | `G: Total_Pages` | `H: Default_Reading_Min` | `I: Sessions_Req` | `J: Sections_to_Tick` | `K: Reading_Genuineness_Q_Nos` | `L: Unlock_Condition` | `M..P: Auto` | `Q: Summary_Bilingual`)
+   • `3_Reading_Matrix_&_Slides` (`A: Chapter_No` | `B: Row_Type` [`Reading_Matrix`/`Slide_Plan`] | `C: Seq_No` | `D: Session_No` | `E: Printed_Pages` | `F: PDF_Pages` | `G: Duration_Min` | `H: Section_or_Slide_Title` | `I: Focus_Points_EN` | `J: Focus_Points_BN` | `K: Activity_or_Linked_Qs`)
+   • `4_Key_Terms_&_Objectives` (`A: Chapter_No` | `B: Entry_Type` [`Key_Term`/`Learning_Objective`] | `C: Code_or_Term` | `D: Bloom_Level` | `E: Meaning_or_Objective_EN` | `F: Meaning_or_Objective_BN` | `G: Self_Rating_Statement_EN` | `H: Self_Rating_Statement_BN` | `I: Linked_Question_Nos` | `J: Book_Page`)
+   • `5_Exercises_&_Answer_Key` (`A: Chapter_No` | `B: Q_No` | `C: Section_Code` [`A`..`J`] | `D: Question_Type` | `E: Scoring_Mode` [`Auto`/`Manual`] | `F: Domain` | `G: Difficulty` | `H: Max_Marks` | `I: Book_Page` [MANDATORY `pp. X–Y (PDF A–B)`] | `J: Genuineness_Check` | `K: Question_EN` [PURE ENGLISH ONLY — shown bold first] | `L: Question_BN` [PURE BENGALI ONLY — shown soft below] | `M..P: Option_A..D` [`English — বাংলা`] | `Q: Correct_Answer_or_Model_Points_EN` | `R: Explanation_or_Model_Points_BN`)
+   • `6_Practical_&_Writing_Tasks` (`A: Chapter_No` | `B: Task_Title_EN` | `C: Task_Title_BN` | `D: Practical_Category` | `E: Submission_Type` | `F: Connected_Output` | `G: Instructions_EN` | `H: Instructions_BN` | `I: Target_Length_or_Duration` | `J: Deadline_Days` | `K: Max_Marks` | `L: Grading_Rubric` | `M: Private_to_Mentor?` | `N: Carries_Forward_To`)
+
+2) Blueprint & 3-Column Cross-Matching (`Section E`):
+   • Standard Chapter = 30 Qs / 52 Marks (`A`:5x1 Fill in the Blank, `B`:5x1 One Word, `C`:5x1 MCQ, `D`:5x1 True/False, `E`:2x4 Matching, `F-J`:8x3 Analytical). Long Chapter = 36 Qs / 61 Marks.
+   • For `Matching (E)`, `Question_EN` & `Question_BN` MUST contain `(1) ...; (2) ...; (3) ...; (4) ...`, `Option_A..D` MUST contain `(a) EN — BN` .. `(d) EN — BN`, and Col `Q` = `1-c, 2-d, 3-a, 4-b`.
+   • Use Python `openpyxl` to build `<Book_Slug>_SPARC_Master.xlsx` in batches of 2–3 chapters at a time so zero questions are truncated, verify zero blank `Book_Page` or `Auto` answers, and provide the single `.xlsx` download link."""
+    }
+
     fun parse(rawInput: String): Result<ParsedExerciseTemplate> = runCatching {
         val trimmed = rawInput.trim()
         require(trimmed.isNotBlank()) { "Template content is empty" }

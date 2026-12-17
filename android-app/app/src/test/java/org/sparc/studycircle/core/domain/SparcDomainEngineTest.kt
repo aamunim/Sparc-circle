@@ -1167,4 +1167,25 @@ class SparcDomainEngineTest {
         assertEquals("pp. 21-23", parsed.questions[0].bookPageRef)
         assertEquals("pp. 35-37", parsed.questions[1].bookPageRef)
     }
+
+    @Test
+    fun `v5_3_0 master book xlsx AI prompt includes all 7 SPARC sheets, mandatory Book_Page, bilingual separation, and 3-column matching rules`() {
+        val prompt = ExerciseTemplateParser.generateMasterBookXlsxAiPrompt(
+            bookTitle = "Research Design",
+            author = "John W. Creswell"
+        )
+        assertTrue(prompt.contains("Research Design"))
+        assertTrue(prompt.contains("John W. Creswell"))
+        assertTrue(prompt.contains("1_Book_&_Circle_Config"))
+        assertTrue(prompt.contains("2_Chapters_&_Settings"))
+        assertTrue(prompt.contains("3_Reading_Matrix_&_Slides"))
+        assertTrue(prompt.contains("4_Key_Terms_&_Objectives"))
+        assertTrue(prompt.contains("5_Exercises_&_Answer_Key"))
+        assertTrue(prompt.contains("6_Practical_&_Writing_Tasks"))
+        assertTrue(prompt.contains("Book_Page"))
+        assertTrue(prompt.contains("Question_EN"))
+        assertTrue(prompt.contains("Question_BN"))
+        assertTrue(prompt.contains("1-c, 2-d, 3-a, 4-b"))
+    }
 }
+

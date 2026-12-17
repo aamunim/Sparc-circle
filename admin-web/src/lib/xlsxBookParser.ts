@@ -1,5 +1,5 @@
 /**
- * Zero-dependency OOXML (.xlsx) 7-Sheet Master Book Workbook Parser & Validator
+ * Zero-dependency OOXML (.xlsx) 7/8-Sheet Master Book Workbook Parser, Merger & Validator (v5.3.0)
  * Works in all modern browsers (Chrome, Edge, Firefox, Safari) and Node 22+
  * using standard Web Streams `DecompressionStream("deflate-raw")`.
  */
@@ -83,8 +83,22 @@ export interface ParsedWorkbookChapter {
   writing_task_prompt: string;
   min_words: number;
   max_words: number;
+  content_mode?: "pdf" | "text" | "hybrid";
+  full_text_content?: string;
+  audio_summary_url?: string;
   computed_total_marks: number;
   computed_pass_marks: number;
+}
+
+export interface WorkbookQualityChecks {
+  totalQuestions: number;
+  questionsWithPageRef: number;
+  questionsBilingual: number;
+  autoQuestionsTotal: number;
+  autoQuestionsWithAnswer: number;
+  matchingQuestionsTotal: number;
+  matchingThreeColValid: number;
+  directTextChapters: number;
 }
 
 export interface ParsedMasterBookWorkbook {
@@ -97,16 +111,25 @@ export interface ParsedMasterBookWorkbook {
     isbn_doi: string;
     category: string;
     pdf_url: string;
+    cover_url: string;
     total_chapters: number;
     suggested_pace: string;
     ownership_type: string;
     mentor_name: string;
     registration_fee_bdt: number;
+    batch_fee_bdt: number;
+    is_free_batch_eligible: boolean;
     commission_rate_percent: number;
     is_first_chapter_free: boolean;
     circle_access: "closed" | "open";
     min_members_to_start: number;
     max_members_limit: number;
+    promo_badge_bn: string;
+    promo_badge_en: string;
+    promo_headline_bn: string;
+    promo_headline_en: string;
+    quiz_mode: "instant_per_question" | "instant_on_submit" | "delayed_publish";
+    arcade_enabled: boolean;
     rules_config: Record<string, unknown>;
   };
   chapters: ParsedWorkbookChapter[];
@@ -123,7 +146,91 @@ export interface ParsedMasterBookWorkbook {
     learningObjectivesCount: number;
     practicalTasksCount: number;
   };
+  qualityChecks: WorkbookQualityChecks;
 }
+
+// ---------------------------------------------------------------------------
+// 0. Official SPARC Master Book (.xlsx) AI Prompt Builder
+// ---------------------------------------------------------------------------
+export function buildMasterXlsxAiPrompt(opts?: {
+  bookTitle?: string;
+  author?: string;
+  totalChapters?: number;
+}): string {
+  const customHeader =
+    opts?.bookTitle || opts?.totalChapters
+      ? `\nTARGET BOOK CONTEXT:\n- Book Title: ${opts.bookTitle || "(Read from attached PDF)"}\n${
+          opts?.author ? `- Author(s): ${opts.author}\n` : ""
+        }${opts?.totalChapters ? `- Expected Total Chapters: ${opts.totalChapters}\n` : ""}\n`
+      : "";
+
+  return `You are an expert University Research Pedagogy Designer and Python (\`openpyxl\`) Workbook Architect for the **SPARC Study Circle** platform.
+
+I am attaching a book PDF (and optionally \`SPARC_Book_Upload_Template.xlsx\`). Your task is to read the book chapter-by-chapter and generate a **complete, production-ready 7-Sheet Excel Workbook (\`.xlsx\`)** following the exact assessment pedagogy used in SPARC's flagship books (*How to Write a Better Thesis* and *Doctoral Proposal Writing*).${customHeader}
+====================================================================
+PART 1: EXACT 7-SHEET \`.XLSX\` WORKBOOK STRUCTURE (DO NOT RENAME SHEETS OR COLUMNS)
+====================================================================
+Use Python \`openpyxl\` to generate a valid \`.xlsx\` file containing these exact sheet names in order. Row 4 MUST be the column header row, and data rows MUST start from Row 5:
+
+1) Sheet \`0_Summary_&_Guide\`
+   - Brief overview table of the book title, total chapters, total questions, and total marks generated.
+
+2) Sheet \`1_Book_&_Circle_Config\`
+   - Row 4 Headers: \`A: Section\` | \`B: Field Name\` | \`C: App DB Key (For Dev)\` | \`D: Value\` | \`E: Allowed Options\`
+   - IMPORTANT: The SPARC parser reads **Column C (\`App DB Key (For Dev)\`)** and **Column D (\`Value\`)**. Include these exact keys in Column C (Row 5 onwards) and fill Column D accurately:
+     \`book_title\`, \`authors\`, \`publisher_info\`, \`isbn_doi\`, \`category\` (\`Research Methods\` / \`Academic Writing\` / \`Mathematics\` / \`Technical/Vocational\` / \`Language\`), \`pdf_url\`, \`cover_url\`, \`total_chapters\`, \`suggested_pace\`, \`ownership_type\` (\`sparc_inhouse\` or \`independent_mentor\`), \`mentor_name\`, \`registration_fee_bdt\`, \`batch_fee_bdt\` (default \`250\`), \`commission_rate_percent\` (\`0\`), \`is_first_chapter_free\` (\`Yes\`), \`circle_access\` (\`open\` or \`closed\`), \`min_members_to_start\` (\`10\`), \`max_members_limit\` (\`25\`), \`progress_mode\` (\`collective\`), \`rules_source\` (\`sparc_default\`), \`pass_mark_percent\` (\`60\`), \`red_flag_percent\` (\`50\`), \`reattempt_wait_hours\` (\`48\`), \`group_threshold_percent\` (\`80\`), \`max_session_interval_days\` (\`10\`), \`poke_sender_limit_daily\` (\`10\`), \`quiet_hours\` (\`22:00 - 07:00\`), \`practical_submission_mode\` (\`In-App Text / PDF\`), \`quiz_mode\` (\`instant_per_question\`), \`arcade_enabled\` (\`Yes\`), \`promo_badge_bn\`, \`promo_badge_en\`, \`promo_headline_bn\`, \`promo_headline_en\`.
+
+3) Sheet \`2_Chapters_&_Settings\`
+   - Row 4 Headers (\`A\` to \`Q\`):
+     \`A: Chapter_No\` | \`B: Chapter_Title_EN\` | \`C: Chapter_Title_BN\` | \`D: Chapter_Type\` (\`Standard\`, \`Long\`, or \`Short\`) | \`E: Printed_Pages\` (e.g. \`17-37\`) | \`F: PDF_Pages\` (e.g. \`29-49\`) | \`G: Total_Pages\` (integer) | \`H: Default_Reading_Min\` (\`60\`, \`90\`, \`120\`) | \`I: Sessions_Req\` (\`1\` or \`2\`) | \`J: Sections_to_Tick\` (headings separated by \` | \`) | \`K: Reading_Genuineness_Q_Nos\` (e.g. \`3, 8, 12, 15, 19\`) | \`L: Unlock_Condition\` | \`M: Total_Items\` | \`N: Total_Marks\` | \`O: Pass_Marks\` | \`P: Red_Flag\` | \`Q: Summary_Bilingual\` (2-3 sentence summary in EN + BN).
+
+4) Sheet \`3_Reading_Matrix_&_Slides\`
+   - Row 4 Headers (\`A\` to \`K\`):
+     \`A: Chapter_No\` | \`B: Row_Type\` (\`Reading_Matrix\` or \`Slide_Plan\`) | \`C: Seq_No\` | \`D: Session_No\` | \`E: Printed_Pages\` | \`F: PDF_Pages\` | \`G: Duration_Min\` | \`H: Section_or_Slide_Title\` | \`I: Focus_Points_EN\` | \`J: Focus_Points_BN\` | \`K: Activity_or_Linked_Qs\`
+   - For EVERY chapter, provide 4–6 \`Reading_Matrix\` rows AND 4–6 \`Slide_Plan\` rows (40-min live session outline).
+
+5) Sheet \`4_Key_Terms_&_Objectives\`
+   - Row 4 Headers (\`A\` to \`J\`):
+     \`A: Chapter_No\` | \`B: Entry_Type\` (\`Key_Term\` or \`Learning_Objective\`) | \`C: Code_or_Term\` | \`D: Bloom_Level\` | \`E: Meaning_or_Objective_EN\` | \`F: Meaning_or_Objective_BN\` | \`G: Self_Rating_Statement_EN\` | \`H: Self_Rating_Statement_BN\` | \`I: Linked_Question_Nos\` | \`J: Book_Page\` (e.g. \`pp. 18–19 (PDF 30–31)\`)
+   - For EVERY chapter, include 5–8 \`Key_Term\` rows (powers Gamified Flashcards!) and 4–6 \`Learning_Objective\` rows (powers Self-Rating Calibration!).
+
+6) Sheet \`5_Exercises_&_Answer_Key\`  [CRITICAL SHEET]
+   - Row 4 Headers (\`A\` to \`R\`):
+     \`A: Chapter_No\` | \`B: Q_No\` (\`1..30\` restarting at \`1\` per chapter) | \`C: Section_Code\` (\`A\`..\`J\`) | \`D: Question_Type\` (\`Fill in the Blank\`, \`One Word\`, \`MCQ\`, \`True/False\`, \`Matching\`, \`Short Answer\`, \`Compare\`, \`Scenario\`, \`Application\`, \`Critical Thinking\`) | \`E: Scoring_Mode\` (\`Auto\` for A–E, \`Manual\` for F–J) | \`F: Domain\` (\`Theoretical\` / \`Practical\`) | \`G: Difficulty\` (\`Easy\` / \`Moderate\` / \`Challenging\`) | \`H: Max_Marks\` | \`I: Book_Page\` (**MANDATORY** exact page reference like \`p. 18 (PDF 30)\` or \`pp. 21–24 (PDF 33–36)\`) | \`J: Genuineness_Check\` (\`Yes\` / \`No\`) | \`K: Question_EN\` (**PURE ENGLISH ONLY** — shown FIRST in bold dark text) | \`L: Question_BN\` (**PURE NATURAL BENGALI TRANSLATION ONLY** — shown SECOND in soft muted text; do NOT repeat English or page numbers inside \`Question_BN\`) | \`M: Option_A\` | \`N: Option_B\` | \`O: Option_C\` | \`P: Option_D\` | \`Q: Correct_Answer_or_Model_Points_EN\` | \`R: Explanation_or_Model_Points_BN\`.
+
+7) Sheet \`6_Practical_&_Writing_Tasks\`
+   - Row 4 Headers (\`A\` to \`N\`):
+     \`A: Chapter_No\` | \`B: Task_Title_EN\` | \`C: Task_Title_BN\` | \`D: Practical_Category\` | \`E: Submission_Type\` | \`F: Connected_Output\` | \`G: Instructions_EN\` | \`H: Instructions_BN\` | \`I: Target_Length_or_Duration\` | \`J: Deadline_Days\` | \`K: Max_Marks\` | \`L: Grading_Rubric\` | \`M: Private_to_Mentor?\` | \`N: Carries_Forward_To\`.
+
+====================================================================
+PART 2: CHAPTER QUESTION & MARKS BLUEPRINT + STRICT FORMATTING RULES
+====================================================================
+• **Standard Chapter (30 Questions = 52 Marks, <=18 pages):**
+  - \`A\` (\`Fill in the Blank\`, \`Auto\`, \`1\`m): Q1–Q5 (5m). Use \`__________\` in \`Question_EN\` & \`Question_BN\`. Col \`Q\` = exact answer(s) separated by \`|\`.
+  - \`B\` (\`One Word\`, \`Auto\`, \`1\`m): Q6–Q10 (5m). 1–2 word exact answer in Col \`Q\`.
+  - \`C\` (\`MCQ\`, \`Auto\`, \`1\`m): Q11–Q15 (5m). \`Option_A..D\` in bilingual format \`"English option — বাংলা অনুবাদ"\`. Col \`Q\` = \`A\`, \`B\`, \`C\`, or \`D\`.
+  - \`D\` (\`True/False\`, \`Auto\`, \`1\`m): Q16–Q20 (5m). \`Option_A = True\`, \`Option_B = False\`, Col \`Q\` = \`True\` or \`False\`.
+  - \`E\` (\`Matching\`, \`Auto\`, \`4\`m): Q21–Q22 (8m). **STRICT 3-COLUMN CROSS-MATCHING FORMAT:**
+    - \`Question_EN\`: \`Match each concept with its role: (1) Item 1; (2) Item 2; (3) Item 3; (4) Item 4.\`
+    - \`Question_BN\`: \`প্রতিটি ধারণাকে তার ভূমিকার সাথে মেলান: (1) বিষয় ১; (2) বিষয় ২; (3) বিষয় ৩; (4) বিষয় ৪।\`
+    - \`Option_A..D\`: \`(a) English choice — বাংলা অর্থ\` .. \`(d) English choice — বাংলা অর্থ\`
+    - Col \`Q\`: \`1-c, 2-d, 3-a, 4-b\` (shuffled mapping).
+  - \`F\`–\`J\` (Analytical, \`Manual\`, \`3\`m each): Q23–Q30 (8 Qs = 24m) covering \`F: Short Answer\`, \`G: Compare\`, \`H: Scenario\`, \`I: Application\`, \`J: Critical Thinking\`. Put semicolon-separated English grading points in Col \`Q\` and Bengali rubric in Col \`R\`.
+
+• **Long Chapter (36 Questions = 61 Marks, >18 pages):**
+  - \`A\`: 6 Qs (6m), \`B\`: 6 Qs (6m), \`C\`: 6 Qs (6m), \`D\`: 7 Qs (7m), \`E\`: 2 Qs × 4m (8m) [27 Auto = 33m] + \`F–J\`: 8 Qs × 3m + 1 Capstone \`J\` × 4m [9 Manual = 28m] = **36 Qs, 61 Marks**.
+
+====================================================================
+PART 3: ANTI-TRUNCATION EXECUTION WORKFLOW
+====================================================================
+NEVER output placeholders like \`"Question 4..."\` or skip chapters!
+1. Inspect the PDF's Table of Contents and page offset (\`PDF Page = Printed Page + Offset\`), then run Python \`openpyxl\` to create \`<Book_Slug>_SPARC_Master.xlsx\` and populate **Sheets 0, 1, 2, 3, 4, and 6** for ALL chapters.
+2. Populate **Sheet \`5_Exercises_&_Answer_Key\`** in Python batches of **2–3 chapters at a time**, appending into the SAME \`.xlsx\` file so zero questions get cut off.
+3. Run a Python verification check confirming: zero blank \`Book_Page\` (\`Col I\`), zero blank \`Question_EN\`/\`Question_BN\`, non-empty \`Correct_Answer\` (\`Col Q\`) on all \`Auto\` questions, and valid \`(1)..(4)\` + \`(a)..(d)\` 3-column syntax on all \`Matching\` (\`E\`) questions.
+4. Provide the completed \`<Book_Slug>_SPARC_Master.xlsx\` download link.`;
+}
+
+export const MASTER_XLSX_AI_PROMPT = buildMasterXlsxAiPrompt();
 
 // ---------------------------------------------------------------------------
 // 1. Minimal ZIP Extractor (Store + Deflate-Raw via Web DecompressionStream)
@@ -241,11 +348,11 @@ function colLettersToIndex(colLetters: string): number {
 function parseSharedStrings(xml: string | undefined): string[] {
   if (!xml) return [];
   const out: string[] = [];
-  const siRegex = /<si\b[^>]*>([\s\S]*?)<\/si>/g;
+  const siRegex = /<(?:[a-zA-Z0-9_]+:)?si\b[^>]*>([\s\S]*?)<\/(?:[a-zA-Z0-9_]+:)?si>/g;
   let siMatch: RegExpExecArray | null;
   while ((siMatch = siRegex.exec(xml)) !== null) {
     const inner = siMatch[1];
-    const tRegex = /<t\b[^>]*>([\s\S]*?)<\/t>/g;
+    const tRegex = /<(?:[a-zA-Z0-9_]+:)?t\b[^>]*>([\s\S]*?)<\/(?:[a-zA-Z0-9_]+:)?t>/g;
     let tMatch: RegExpExecArray | null;
     let combined = "";
     while ((tMatch = tRegex.exec(inner)) !== null) {
@@ -258,7 +365,7 @@ function parseSharedStrings(xml: string | undefined): string[] {
 
 function parseSheetRows(sheetXml: string, shared: string[]): { rowNo: number; cells: string[] }[] {
   const rows: { rowNo: number; cells: string[] }[] = [];
-  const rowRegex = /<row\b([^>]*)>([\s\S]*?)<\/row>/g;
+  const rowRegex = /<(?:[a-zA-Z0-9_]+:)?row\b([^>]*)>([\s\S]*?)<\/(?:[a-zA-Z0-9_]+:)?row>/g;
   let rMatch: RegExpExecArray | null;
 
   while ((rMatch = rowRegex.exec(sheetXml)) !== null) {
@@ -266,7 +373,7 @@ function parseSheetRows(sheetXml: string, shared: string[]): { rowNo: number; ce
     const rowBody = rMatch[2];
     const cells: string[] = [];
 
-    const cellRegex = /<c\b([^>]*)(?:\/>|>([\s\S]*?)<\/c>)/g;
+    const cellRegex = /<(?:[a-zA-Z0-9_]+:)?c\b([^>/]*)(?:\/>|>([\s\S]*?)<\/(?:[a-zA-Z0-9_]+:)?c>)/g;
     let cMatch: RegExpExecArray | null;
     while ((cMatch = cellRegex.exec(rowBody)) !== null) {
       const attrs = cMatch[1];
@@ -278,13 +385,13 @@ function parseSheetRows(sheetXml: string, shared: string[]): { rowNo: number; ce
 
       let val = "";
       if (cType === "inlineStr") {
-        const tRegex = /<t\b[^>]*>([\s\S]*?)<\/t>/g;
+        const tRegex = /<(?:[a-zA-Z0-9_]+:)?t\b[^>]*>([\s\S]*?)<\/(?:[a-zA-Z0-9_]+:)?t>/g;
         let tm: RegExpExecArray | null;
         while ((tm = tRegex.exec(body)) !== null) {
           val += decodeXmlEntities(tm[1]);
         }
       } else {
-        const vMatch = body.match(/<v\b[^>]*>([\s\S]*?)<\/v>/);
+        const vMatch = body.match(/<(?:[a-zA-Z0-9_]+:)?v\b[^>]*>([\s\S]*?)<\/(?:[a-zA-Z0-9_]+:)?v>/);
         const rawV = vMatch ? decodeXmlEntities(vMatch[1]) : "";
         if (cType === "s" && rawV !== "") {
           val = shared[Number(rawV)] ?? "";
@@ -343,8 +450,86 @@ function normalizeQuestionCategory(rawType: string, isAuto: boolean): { category
     : { category: "short_answer", defaultSection: "F" };
 }
 
+function stripTrailingPageBracket(text: string): { cleaned: string; extractedPage: string } {
+  const trimmed = text.trim();
+  const m = trimmed.match(/^(.*?)\s*\[((?:pp?\.?|পৃষ্ঠা|পৃ\.?|page)\s*[^[\]]+)\]$/i);
+  if (m) {
+    return { cleaned: m[1].trim(), extractedPage: m[2].trim() };
+  }
+  return { cleaned: trimmed, extractedPage: "" };
+}
+
+function buildChapterFallbackPageRef(ch: ParsedWorkbookChapter): string {
+  const p = ch.printed_pages.trim();
+  const pdf = ch.pdf_pages.trim().replace(/^pdf\s*/i, "");
+  if (p && pdf) {
+    const prefix = /^pp?\./i.test(p) ? "" : p.includes("-") || p.includes("–") || p.includes(",") ? "pp. " : "p. ";
+    return `${prefix}${p} (PDF ${pdf})`;
+  }
+  if (p) {
+    const prefix = /^pp?\./i.test(p) ? "" : p.includes("-") || p.includes("–") || p.includes(",") ? "pp. " : "p. ";
+    return `${prefix}${p}`;
+  }
+  if (pdf) return `PDF ${pdf}`;
+  if (ch.total_pages > 0) return `pp. 1–${ch.total_pages}`;
+  return "";
+}
+
+function isValidThreeColMatchingQuestion(q: ParsedWorkbookQuestion): boolean {
+  const hasLeftNumbered =
+    /\(1\)\s*\S+/.test(q.prompt_en) ||
+    /\(1\)\s*\S+/.test(q.prompt_bn);
+  const hasTwoLeft =
+    /\(2\)\s*\S+/.test(q.prompt_en) ||
+    /\(2\)\s*\S+/.test(q.prompt_bn);
+  const hasRightOpts = q.options.length >= 2;
+  const hasAnswerPairs = /(\d+)\s*[-:=–>.)]+\s*([a-zA-Z])/.test(q.correct_answer);
+  return hasLeftNumbered && hasTwoLeft && hasRightOpts && hasAnswerPairs;
+}
+
+function computeQualityChecks(chapters: ParsedWorkbookChapter[]): WorkbookQualityChecks {
+  let totalQuestions = 0;
+  let questionsWithPageRef = 0;
+  let questionsBilingual = 0;
+  let autoQuestionsTotal = 0;
+  let autoQuestionsWithAnswer = 0;
+  let matchingQuestionsTotal = 0;
+  let matchingThreeColValid = 0;
+  let directTextChapters = 0;
+
+  for (const ch of chapters) {
+    if ((ch.full_text_content ?? "").trim().length > 0) {
+      directTextChapters++;
+    }
+    for (const q of ch.questions) {
+      totalQuestions++;
+      if (q.book_page_ref.trim().length > 0) questionsWithPageRef++;
+      if (q.prompt_en.trim().length > 0 && q.prompt_bn.trim().length > 0) questionsBilingual++;
+      if (q.is_auto_scored) {
+        autoQuestionsTotal++;
+        if (q.correct_answer.trim().length > 0) autoQuestionsWithAnswer++;
+      }
+      if (q.category === "matching" || q.section_code === "E") {
+        matchingQuestionsTotal++;
+        if (isValidThreeColMatchingQuestion(q)) matchingThreeColValid++;
+      }
+    }
+  }
+
+  return {
+    totalQuestions,
+    questionsWithPageRef,
+    questionsBilingual,
+    autoQuestionsTotal,
+    autoQuestionsWithAnswer,
+    matchingQuestionsTotal,
+    matchingThreeColValid,
+    directTextChapters,
+  };
+}
+
 // ---------------------------------------------------------------------------
-// 4. Main Entry: Parse 7-Sheet SPARC_Book_Upload_Template.xlsx Buffer
+// 4. Main Entry: Parse 7/8-Sheet SPARC_Book_Upload_Template.xlsx Buffer
 // ---------------------------------------------------------------------------
 export async function parseSparcBookXlsx(buffer: ArrayBuffer): Promise<ParsedMasterBookWorkbook> {
   const entries = await unzipXlsxEntries(buffer);
@@ -357,7 +542,7 @@ export async function parseSparcBookXlsx(buffer: ArrayBuffer): Promise<ParsedMas
   const shared = parseSharedStrings(entries["xl/sharedStrings.xml"]);
 
   const relMap: Record<string, string> = {};
-  const relRegex = /<Relationship\b([^>]*)\/?>/g;
+  const relRegex = /<(?:[a-zA-Z0-9_]+:)?Relationship\b([^>]*)\/?>/g;
   let rm: RegExpExecArray | null;
   while ((rm = relRegex.exec(relsXml)) !== null) {
     const id = getAttr(rm[1], "Id");
@@ -368,11 +553,11 @@ export async function parseSparcBookXlsx(buffer: ArrayBuffer): Promise<ParsedMas
   }
 
   const sheets: { name: string; rows: { rowNo: number; cells: string[] }[] }[] = [];
-  const shRegex = /<sheet\b([^>]*)\/?>/g;
+  const shRegex = /<(?:[a-zA-Z0-9_]+:)?sheet\b([^>]*)\/?>/g;
   let sm: RegExpExecArray | null;
   while ((sm = shRegex.exec(workbookXml)) !== null) {
     const name = getAttr(sm[1], "name");
-    const rId = getAttr(sm[1], "r:id");
+    const rId = getAttr(sm[1], "r:id") || getAttr(sm[1], "id");
     const path = relMap[rId];
     const xml = path ? entries[path] : undefined;
     if (name && xml) {
@@ -388,6 +573,7 @@ export async function parseSparcBookXlsx(buffer: ArrayBuffer): Promise<ParsedMas
   const s4 = findSheet(/^4_|key_terms|objectives/i);
   const s5 = findSheet(/^5_|exercises|answer_key/i);
   const s6 = findSheet(/^6_|practical|writing_tasks/i);
+  const s7 = findSheet(/^7_|reading_text|chapter_text/i);
 
   if (!s1 && !s2 && !s5) {
     throw new Error(
@@ -409,9 +595,16 @@ export async function parseSparcBookXlsx(buffer: ArrayBuffer): Promise<ParsedMas
 
   const passPct = Math.max(1, Number(cfg.pass_mark_percent ?? 60) || 60);
   const bookTitle = cfg.book_title || "Untitled SPARC Book";
-  if (!cfg.book_title) {
+  if (s1 && !cfg.book_title) {
     warnings.push("শিট ১-এ book_title ফাঁকা রয়েছে।");
   }
+
+  const rawQuizMode = (cfg.quiz_mode ?? "instant_per_question").trim().toLowerCase();
+  const quizMode: "instant_per_question" | "instant_on_submit" | "delayed_publish" =
+    rawQuizMode === "instant_on_submit" || rawQuizMode === "delayed_publish"
+      ? rawQuizMode
+      : "instant_per_question";
+  const arcadeEnabled = !/^(no|false|0|না)$/i.test(cfg.arcade_enabled ?? "Yes");
 
   const rulesConfig: Record<string, unknown> = {
     progress_mode: cfg.progress_mode || "collective",
@@ -421,10 +614,12 @@ export async function parseSparcBookXlsx(buffer: ArrayBuffer): Promise<ParsedMas
     reattempt_wait_hours: Number(cfg.reattempt_wait_hours ?? 48) || 48,
     group_threshold_percent: Number(cfg.group_threshold_percent ?? 80) || 80,
     max_session_interval_days: Number(cfg.max_session_interval_days ?? 10) || 10,
-    poke_sender_limit_daily: Number(cfg.poke_sender_limit_daily ?? 3) || 3,
+    poke_sender_limit_daily: Number(cfg.poke_sender_limit_daily ?? 10) || 10,
     quiet_hours: cfg.quiet_hours || "22:00 - 07:00",
-    practical_submission_mode: cfg.practical_submission_mode || "In-App Text / Google Drive",
+    practical_submission_mode: cfg.practical_submission_mode || "In-App Text / PDF",
     mentor_name: cfg.mentor_name || "",
+    quiz_mode: quizMode,
+    arcade_enabled: arcadeEnabled,
   };
 
   // --- Sheet 2: Chapters Overview ---
@@ -571,15 +766,17 @@ export async function parseSparcBookXlsx(buffer: ArrayBuffer): Promise<ParsedMas
     }
   }
 
-  // --- Sheet 5: Exercises & Locked Answer Key ---
+  // --- Sheet 5: Exercises & Locked Answer Key (v5.3.0 Clean Bilingual + Guaranteed Page Ref) ---
   let autoQuestions = 0;
   let manualQuestions = 0;
+  let fallbackPageRefUsed = 0;
+
   for (const r of s5?.rows ?? []) {
     const chNo = parsePositiveInt(r.cells[0]);
     if (!chNo) continue;
-    const qEn = r.cells[10] ?? "";
-    const qBn = r.cells[11] ?? "";
-    if (!qEn && !qBn) continue;
+    const rawEn = r.cells[10] ?? "";
+    const rawBn = r.cells[11] ?? "";
+    if (!rawEn && !rawBn) continue;
 
     const ch = ensureChapter(chNo);
     const qNo = parsePositiveInt(r.cells[1]) ?? ch.questions.length + 1;
@@ -592,8 +789,27 @@ export async function parseSparcBookXlsx(buffer: ArrayBuffer): Promise<ParsedMas
     const sectionCode =
       rawSec.length === 1 && /^[A-J]$/.test(rawSec) ? rawSec : defaultSection;
 
-    const maxMarks = Math.max(1, Number(r.cells[7] ?? (isAuto ? 1 : 3)) || (isAuto ? 1 : 3));
-    const pageRef = r.cells[8] ?? "";
+    const maxMarks = Math.max(
+      1,
+      Number(r.cells[7] ?? (category === "matching" ? 4 : isAuto ? 1 : 3)) ||
+        (category === "matching" ? 4 : isAuto ? 1 : 3)
+    );
+
+    const strippedEn = stripTrailingPageBracket(rawEn);
+    const strippedBn = stripTrailingPageBracket(rawBn);
+    const cleanEn = strippedEn.cleaned;
+    // Strip accidental trailing "(English duplicate)" if someone pasted combined text into Question_BN
+    let cleanBn = strippedBn.cleaned;
+    if (cleanEn && cleanBn.endsWith(`(${cleanEn})`)) {
+      cleanBn = cleanBn.slice(0, cleanBn.length - (`(${cleanEn})`).length).trim();
+    }
+
+    let pageRef = (r.cells[8] ?? "").trim() || strippedEn.extractedPage || strippedBn.extractedPage;
+    if (!pageRef) {
+      pageRef = buildChapterFallbackPageRef(ch);
+      if (pageRef) fallbackPageRefUsed++;
+    }
+
     const genFlag =
       /^(yes|true|1|হ্যাঁ)$/i.test(r.cells[9] ?? "") || ch.genuineness_q_nos.includes(qNo);
 
@@ -622,12 +838,6 @@ export async function parseSparcBookXlsx(buffer: ArrayBuffer): Promise<ParsedMas
         ]
       : [];
 
-    // Combine bilingual prompt cleanly so learners see both Bengali & English
-    const displayBn =
-      qBn && qEn && qBn !== qEn
-        ? `${qBn}\n(${qEn})${pageRef ? ` [${pageRef}]` : ""}`
-        : `${qBn || qEn}${pageRef ? ` [${pageRef}]` : ""}`;
-
     ch.questions.push({
       question_no: qNo,
       section_code: sectionCode,
@@ -639,8 +849,8 @@ export async function parseSparcBookXlsx(buffer: ArrayBuffer): Promise<ParsedMas
       domain: r.cells[5] || "Theoretical",
       difficulty: r.cells[6] || "Moderate",
       book_page_ref: pageRef,
-      prompt_en: qEn,
-      prompt_bn: displayBn,
+      prompt_en: cleanEn,
+      prompt_bn: cleanBn || cleanEn,
       options,
       correct_answer: isAuto ? rawAnswer : "",
       explanation_bn: rawExplainBn,
@@ -650,6 +860,12 @@ export async function parseSparcBookXlsx(buffer: ArrayBuffer): Promise<ParsedMas
 
     if (isAuto) autoQuestions++;
     else manualQuestions++;
+  }
+
+  if (fallbackPageRefUsed > 0) {
+    warnings.push(
+      `${fallbackPageRefUsed}টি প্রশ্নে সরাসরি Book_Page ফাঁকা থাকায় অধ্যায়ের পৃষ্ঠা-পরিসর স্বয়ংক্রিয়ভাবে বসানো হয়েছে।`
+    );
   }
 
   // --- Sheet 6: Practical & Research Writing Tasks ---
@@ -705,12 +921,44 @@ export async function parseSparcBookXlsx(buffer: ArrayBuffer): Promise<ParsedMas
     practicalTasksCount++;
   }
 
+  // --- Sheet 7 (Optional): Direct Chapter Read-Along Full Text & Audio ---
+  for (const r of s7?.rows ?? []) {
+    const rawColA = (r.cells[0] ?? "").trim();
+    if (!rawColA || rawColA === "Chapter_No" || rawColA.startsWith("7.")) continue;
+    if (rawColA.startsWith("[")) {
+      skippedExampleRows++;
+      continue;
+    }
+    const chNo = parsePositiveInt(rawColA);
+    if (!chNo) continue;
+
+    const ch = ensureChapter(chNo);
+    const rawMode = (r.cells[1] ?? "").trim().toLowerCase();
+    const audioUrl = (r.cells[2] ?? "").trim();
+    const fullText = (r.cells[3] ?? "").trim();
+    if (rawMode === "pdf" || rawMode === "text" || rawMode === "hybrid") {
+      ch.content_mode = rawMode;
+    } else if (fullText) {
+      ch.content_mode = "hybrid";
+    }
+    if (audioUrl && /^https?:\/\//i.test(audioUrl)) {
+      ch.audio_summary_url = audioUrl;
+    }
+    if (fullText) {
+      ch.full_text_content = fullText;
+    }
+  }
+
   // Finalize chapters sorted by chapter_no
   const chapters = Array.from(chapterMap.values()).sort((a, b) => a.chapter_no - b.chapter_no);
   for (const ch of chapters) {
+    const chFallbackRef = buildChapterFallbackPageRef(ch);
     ch.questions.sort((a, b) => a.question_no - b.question_no);
     ch.questions.forEach((q, idx) => {
       const seqNo = idx + 1;
+      if (!q.book_page_ref && chFallbackRef) {
+        q.book_page_ref = chFallbackRef;
+      }
       if (q.question_no !== seqNo) {
         q.book_page_ref = q.book_page_ref
           ? `${q.book_page_ref} • Ref Q${q.question_no}`
@@ -722,10 +970,14 @@ export async function parseSparcBookXlsx(buffer: ArrayBuffer): Promise<ParsedMas
     ch.computed_total_marks = qSum > 0 ? qSum : ch.type === "long" ? 61 : ch.type === "short" ? 30 : 52;
     ch.computed_pass_marks = Math.ceil(ch.computed_total_marks * (passPct / 100));
 
-    // Check Auto questions missing answers
     for (const q of ch.questions) {
       if (q.is_auto_scored && !q.correct_answer.trim()) {
         warnings.push(`অধ্যায় ${ch.chapter_no}, প্রশ্ন ${q.question_no}-এ সঠিক উত্তর (Correct Answer) ফাঁকা রয়েছে।`);
+      }
+      if ((q.category === "matching" || q.section_code === "E") && !isValidThreeColMatchingQuestion(q)) {
+        warnings.push(
+          `অধ্যায় ${ch.chapter_no}, প্রশ্ন ${q.question_no} (Matching E): ৩-কলাম বোর্ডের জন্য প্রশ্নে (1)..(4) এবং অপশনে (a)..(d) ও উত্তরে 1-c, 2-d ফরম্যাট ব্যবহার করুন।`
+        );
       }
     }
   }
@@ -739,6 +991,8 @@ export async function parseSparcBookXlsx(buffer: ArrayBuffer): Promise<ParsedMas
     chapters.length
   );
 
+  const qualityChecks = computeQualityChecks(chapters);
+
   return {
     sheetNames: sheets.map((s) => s.name),
     book: {
@@ -749,16 +1003,25 @@ export async function parseSparcBookXlsx(buffer: ArrayBuffer): Promise<ParsedMas
       isbn_doi: cfg.isbn_doi || "",
       category: cfg.category || "Research Methods",
       pdf_url: /^https?:\/\//i.test(cfg.pdf_url ?? "") ? cfg.pdf_url : "",
+      cover_url: /^(https?:\/\/|data:image\/)/i.test(cfg.cover_url ?? "") ? cfg.cover_url : "",
       total_chapters: declaredTotalChapters,
       suggested_pace: cfg.suggested_pace || "",
       ownership_type: cfg.ownership_type || "sparc_inhouse",
       mentor_name: cfg.mentor_name || "",
       registration_fee_bdt: Math.max(0, Number(cfg.registration_fee_bdt ?? 0) || 0),
+      batch_fee_bdt: Math.max(0, Number(cfg.batch_fee_bdt ?? 250) || 250),
+      is_free_batch_eligible: !/^(no|false|0|না)$/i.test(cfg.is_free_batch_eligible ?? "Yes"),
       commission_rate_percent: Math.max(0, Number(cfg.commission_rate_percent ?? 0) || 0),
       is_first_chapter_free: !/^(no|false|0|না)$/i.test(cfg.is_first_chapter_free ?? "Yes"),
       circle_access: /^closed$/i.test(cfg.circle_access ?? "open") ? "closed" : "open",
       min_members_to_start: Math.max(2, Number(cfg.min_members_to_start ?? 10) || 10),
       max_members_limit: Math.max(5, Number(cfg.max_members_limit ?? 25) || 25),
+      promo_badge_bn: cfg.promo_badge_bn || "",
+      promo_badge_en: cfg.promo_badge_en || "",
+      promo_headline_bn: cfg.promo_headline_bn || "",
+      promo_headline_en: cfg.promo_headline_en || "",
+      quiz_mode: quizMode,
+      arcade_enabled: arcadeEnabled,
       rules_config: rulesConfig,
     },
     chapters,
@@ -775,5 +1038,134 @@ export async function parseSparcBookXlsx(buffer: ArrayBuffer): Promise<ParsedMas
       learningObjectivesCount,
       practicalTasksCount,
     },
+    qualityChecks,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 5. Multi-File Batch Workbook Merger (Combine Ch 1-4.xlsx + Ch 5-8.xlsx + ...)
+// ---------------------------------------------------------------------------
+export function mergeParsedMasterWorkbooks(
+  workbooks: ParsedMasterBookWorkbook[]
+): ParsedMasterBookWorkbook {
+  if (workbooks.length === 0) {
+    throw new Error("মার্জ করার জন্য অন্তত একটি বৈধ .xlsx ফাইল প্রয়োজন।");
+  }
+  if (workbooks.length === 1) return workbooks[0];
+
+  // Pick the richest base book config (first workbook with a real book title)
+  const primary =
+    workbooks.find((w) => w.book.title && w.book.title !== "Untitled SPARC Book") ?? workbooks[0];
+
+  const mergedChapterMap = new Map<number, ParsedWorkbookChapter>();
+  const sheetSet = new Set<string>();
+  const warningSet = new Set<string>();
+  let skippedExampleRows = 0;
+
+  for (const wb of workbooks) {
+    wb.sheetNames.forEach((s) => sheetSet.add(s));
+    wb.warnings.forEach((w) => warningSet.add(w));
+    skippedExampleRows += wb.skippedExampleRows;
+
+    for (const incoming of wb.chapters) {
+      const prev = mergedChapterMap.get(incoming.chapter_no);
+      if (!prev) {
+        mergedChapterMap.set(incoming.chapter_no, { ...incoming });
+      } else {
+        mergedChapterMap.set(incoming.chapter_no, {
+          ...prev,
+          title:
+            incoming.title && incoming.title !== `অধ্যায় ${incoming.chapter_no}`
+              ? incoming.title
+              : prev.title,
+          title_en:
+            incoming.title_en && incoming.title_en !== `Chapter ${incoming.chapter_no}`
+              ? incoming.title_en
+              : prev.title_en,
+          type: incoming.type !== "standard" ? incoming.type : prev.type,
+          printed_pages: incoming.printed_pages || prev.printed_pages,
+          pdf_pages: incoming.pdf_pages || prev.pdf_pages,
+          total_pages: incoming.total_pages !== 12 ? incoming.total_pages : prev.total_pages,
+          default_reading_minutes:
+            incoming.default_reading_minutes !== 60
+              ? incoming.default_reading_minutes
+              : prev.default_reading_minutes,
+          sessions_req: incoming.sessions_req > 1 ? incoming.sessions_req : prev.sessions_req,
+          sections: incoming.sections.length > 0 ? incoming.sections : prev.sections,
+          genuineness_q_nos:
+            incoming.genuineness_q_nos.length > 0 ? incoming.genuineness_q_nos : prev.genuineness_q_nos,
+          unlock_condition: incoming.unlock_condition || prev.unlock_condition,
+          summary_bilingual: incoming.summary_bilingual || prev.summary_bilingual,
+          reading_matrix:
+            incoming.reading_matrix.length > 0 ? incoming.reading_matrix : prev.reading_matrix,
+          slide_plan: incoming.slide_plan.length > 0 ? incoming.slide_plan : prev.slide_plan,
+          key_terms: incoming.key_terms.length > 0 ? incoming.key_terms : prev.key_terms,
+          flash_notes: incoming.flash_notes.length > 0 ? incoming.flash_notes : prev.flash_notes,
+          learning_outcomes:
+            incoming.learning_outcomes.length > 0 ? incoming.learning_outcomes : prev.learning_outcomes,
+          questions: incoming.questions.length > 0 ? incoming.questions : prev.questions,
+          practical_task:
+            "title_bn" in incoming.practical_task ? incoming.practical_task : prev.practical_task,
+          writing_task_prompt: incoming.writing_task_prompt || prev.writing_task_prompt,
+          min_words: incoming.writing_task_prompt ? incoming.min_words : prev.min_words,
+          max_words: incoming.writing_task_prompt ? incoming.max_words : prev.max_words,
+          content_mode: incoming.content_mode ?? prev.content_mode,
+          full_text_content: incoming.full_text_content || prev.full_text_content,
+          audio_summary_url: incoming.audio_summary_url || prev.audio_summary_url,
+          computed_total_marks:
+            incoming.questions.length > 0 ? incoming.computed_total_marks : prev.computed_total_marks,
+          computed_pass_marks:
+            incoming.questions.length > 0 ? incoming.computed_pass_marks : prev.computed_pass_marks,
+        });
+      }
+    }
+  }
+
+  const chapters = Array.from(mergedChapterMap.values()).sort((a, b) => a.chapter_no - b.chapter_no);
+
+  let autoQuestions = 0;
+  let manualQuestions = 0;
+  let readingMatrixRows = 0;
+  let slidePlanRows = 0;
+  let keyTermsCount = 0;
+  let learningObjectivesCount = 0;
+  let practicalTasksCount = 0;
+
+  for (const ch of chapters) {
+    readingMatrixRows += ch.reading_matrix.length;
+    slidePlanRows += ch.slide_plan.length;
+    keyTermsCount += ch.key_terms.length;
+    learningObjectivesCount += ch.learning_outcomes.length;
+    if ("title_bn" in ch.practical_task) practicalTasksCount++;
+    for (const q of ch.questions) {
+      if (q.is_auto_scored) autoQuestions++;
+      else manualQuestions++;
+    }
+  }
+
+  const maxChapterNo = chapters.reduce((m, c) => Math.max(m, c.chapter_no), chapters.length);
+  const qualityChecks = computeQualityChecks(chapters);
+
+  return {
+    sheetNames: Array.from(sheetSet),
+    book: {
+      ...primary.book,
+      total_chapters: Math.max(primary.book.total_chapters, chapters.length, maxChapterNo),
+    },
+    chapters,
+    warnings: Array.from(warningSet),
+    skippedExampleRows,
+    stats: {
+      totalChapters: chapters.length,
+      totalQuestions: autoQuestions + manualQuestions,
+      autoQuestions,
+      manualQuestions,
+      readingMatrixRows,
+      slidePlanRows,
+      keyTermsCount,
+      learningObjectivesCount,
+      practicalTasksCount,
+    },
+    qualityChecks,
   };
 }

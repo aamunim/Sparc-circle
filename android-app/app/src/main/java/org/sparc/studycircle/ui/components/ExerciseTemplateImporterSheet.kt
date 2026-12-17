@@ -227,6 +227,43 @@ fun ExerciseTemplateImporterSheet(
                 }
             }
 
+            // v5.3.0: 1-Click Full-Book 7-Sheet Master Excel (.xlsx) AI Prompt Copy Button
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = p.primarySoft,
+                border = BorderStroke(1.dp, p.primary.copy(alpha = 0.4f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        val masterPrompt = ExerciseTemplateParser.generateMasterBookXlsxAiPrompt(book.title, book.author)
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("SPARC Master Excel AI Prompt", masterPrompt))
+                        statusNote = if (lang == "en") {
+                            "📊 Master 7-Sheet Excel (.xlsx) AI Prompt copied! Paste it with any book PDF into ChatGPT/Claude/Gemini, then upload the generated .xlsx in Admin → Master Excel Launchpad."
+                        } else {
+                            "📊 পুরো বইয়ের ৭-শিট মাস্টার Excel (.xlsx) AI প্রম্পট কপি হয়েছে! ChatGPT/Claude/Gemini-তে বইয়ের PDF দিয়ে .xlsx তৈরি করে অ্যাডমিন প্যানেলের মাস্টার এক্সেল লঞ্চপ্যাডে আপলোড করুন।"
+                        }
+                    }
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        tr(
+                            "📊 পুরো বইয়ের ৭-শিট মাস্টার Excel (.xlsx) তৈরির AI প্রম্পট কপি করুন",
+                            "📊 Copy Full-Book 7-Sheet Master Excel (.xlsx) AI Prompt"
+                        ),
+                        color = p.primarySoftText,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Icon(Icons.Default.ContentCopy, contentDescription = null, tint = p.primarySoftText, modifier = Modifier.size(16.dp))
+                }
+            }
+
             // Upload .txt / .csv / .json File from Phone
             Surface(
                 shape = RoundedCornerShape(14.dp),
