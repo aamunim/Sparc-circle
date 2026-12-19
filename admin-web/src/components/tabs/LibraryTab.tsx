@@ -602,6 +602,7 @@ function MultiChapterBookPublisher({
   const [attribution, setAttribution] = useState("");
   const [permitted, setPermitted] = useState(true);
   const [masterPdfFile, setMasterPdfFile] = useState<File | null>(null);
+  const [coverFile, setCoverFile] = useState<File | null>(null);
   const [draftChapters, setDraftChapters] = useState<DraftChapterInput[]>([createDraftChapter(1)]);
   const [busy, setBusy] = useState(false);
   const [progressMsg, setProgressMsg] = useState<string | null>(null);
@@ -623,7 +624,13 @@ function MultiChapterBookPublisher({
 
   const publishAll = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim()) return;
+    const effectiveTitle =
+      title.trim() ||
+      (masterPdfFile ? masterPdfFile.name.replace(/\.pdf$/i, "").replace(/[_-]+/g, " ").trim() : "");
+    if (!effectiveTitle) {
+      notify("বইয়ের শিরোনাম লিখুন।", "err");
+      return;
+    }
     if (!permitted) {
       notify("কপিরাইট/ওপেন-অ্যাক্সেস অনুমতি নিশ্চিত করুন।", "err");
       return;
@@ -631,12 +638,12 @@ function MultiChapterBookPublisher({
 
     const ch1 = draftChapters[0];
     const ch1Words = ch1.text.trim().split(/\s+/).filter(Boolean).length;
-    if ((ch1.contentMode === "text" || ch1.contentMode === "hybrid") && ch1Words < 5) {
-      notify("অধ্যায় ১-এর টেক্সট দিন (অথবা অধ্যায় ১-এ 'শুধু PDF' মোড সিলেক্ট করে PDF ফাইল দিন)।", "err");
-      return;
-    }
-    if (ch1.contentMode === "pdf" && !masterPdfFile && !ch1.chapterPdfFile) {
-      notify("সম্পূর্ণ বইয়ের PDF অথবা অধ্যায় ১-এর PDF ফাইল নির্বাচন করুন।", "err");
+    const hasAnyPdf = Boolean(masterPdfFile || ch1.chapterPdfFile);
+    const effectiveCh1Mode: ChapterContentMode =
+      ch1Words < 5 && hasAnyPdf ? "pdf" : ch1.contentMode;
+
+    if ((effectiveCh1Mode === "text" || effectiveCh1Mode === "hybrid") && ch1Words < 5 && !hasAnyPdf) {
+      notify("সম্পূর্ণ বইয়ের PDF নির্বাচন করুন অথবা অধ্যায় ১-এর টেক্সট দিন।", "err");
       return;
     }
 
@@ -647,6 +654,11 @@ function MultiChapterBookPublisher({
       if (masterPdfFile) {
         setProgressMsg("মূল বইয়ের PDF আপলোড হচ্ছে…");
         masterPdfUrl = await uploadStorageFile("sparc-books", "pdfs", masterPdfFile);
+      }
+      let uploadedCoverUrl: string | null = null;
+      if (coverFile) {
+        setProgressMsg("বইয়ের কভার ছবি আপলোড হচ্ছে…");
+        uploadedCoverUrl = await uploadStorageFile("sparc-books", "covers", coverFile);
       }
 
       // Upload Ch 1 files
@@ -665,15 +677,15 @@ function MultiChapterBookPublisher({
       const ch1Cues =
         ch1.text.trim().length > 0 ? buildWordTimestampsFromParagraphAnchors(ch1.text, {}, ch1DurMs) : [];
 
-      setProgressMsg("বই ও অধ্যায় ১ সার্ভারে তৈরি হচ্ছে…");
+      setProgressMsg("বই ও অধ্যায় ১ সার্ভারে সেভ হচ্ছে…");
       const { data: pubRes, error: pubErr } = await sb.rpc("publish_book_with_text_or_pdf_rpc", {
-        p_title: title.trim(),
+        p_title: effectiveTitle,
         p_author: author.trim() || "SPARC Academic Press",
         p_category: category.trim() || "Research & Pedagogy",
         p_price_bdt: price,
         p_chapter_title: ch1.title.trim() || "অধ্যায় ১",
         p_total_pages: ch1Words > 0 ? Math.max(Math.ceil(ch1Words / 250), 1) : ch1.pages,
-        p_content_mode: ch1.contentMode,
+        p_content_mode: effectiveCh1Mode,
         p_full_text_content: ch1.text.trim(),
         p_word_timestamps: ch1Cues,
         p_pdf_url: masterPdfUrl || ch1PdfUrl,
@@ -687,10 +699,9 @@ function MultiChapterBookPublisher({
       const bookId = (pubRes as { book_id?: string })?.book_id;
       if (!bookId) throw new Error("বইয়ের আইডি পাওয়া যায়নি।");
 
-      // Update book metadata (firstChapterFree, minMembers) + Ch 1 extra fields if needed
       await sb.rpc("update_book_metadata_admin_rpc", {
         p_book_id: bookId,
-        p_title: title.trim(),
+        p_title: effectiveTitle,
         p_author: author.trim() || "SPARC Academic Press",
         p_category: category.trim() || "Research & Pedagogy",
         p_price_bdt: price,
@@ -700,13 +711,26 @@ function MultiChapterBookPublisher({
         p_source_attribution: attribution.trim(),
       });
 
+      if (uploadedCoverUrl) {
+        await sb.rpc("update_book_cover_and_promo_rpc", {
+          p_book_id: bookId,
+          p_cover_url: uploadedCoverUrl,
+          p_batch_fee_bdt: 250,
+          p_is_free_batch_eligible: true,
+          p_promo_badge_bn: "🔥 নতুন ব্যাচে ভর্তি চলছে",
+          p_promo_badge_en: "🔥 New Batch Enrolling",
+          p_promo_headline_bn: `“${effectiveTitle}” বইয়ের স্টাডি সার্কেল ব্যাচে যুক্ত হোন।`,
+          p_promo_headline_en: null,
+        });
+      }
+
       if (ch1PdfUrl || ch1.type === "long" || ch1.writingPrompt.trim()) {
         await sb.rpc("upsert_full_chapter_admin_rpc", {
           p_book_id: bookId,
           p_chapter_no: 1,
           p_title: ch1.title.trim() || "অধ্যায় ১",
           p_type: ch1.type,
-          p_content_mode: ch1.contentMode,
+          p_content_mode: effectiveCh1Mode,
           p_full_text_content: ch1.text.trim(),
           p_chapter_pdf_url: ch1PdfUrl,
           p_total_pages: ch1Words > 0 ? Math.max(Math.ceil(ch1Words / 250), 1) : ch1.pages,
@@ -734,13 +758,15 @@ function MultiChapterBookPublisher({
         }
         const cCues =
           ch.text.trim().length > 0 ? buildWordTimestampsFromParagraphAnchors(ch.text, {}, cDurMs) : [];
+        const effMode: ChapterContentMode =
+          wCount < 5 && (masterPdfUrl || cPdfUrl) ? "pdf" : ch.contentMode;
 
         const { error: chErr } = await sb.rpc("upsert_full_chapter_admin_rpc", {
           p_book_id: bookId,
           p_chapter_no: ch.chapterNo,
           p_title: ch.title.trim() || `অধ্যায় ${ch.chapterNo}`,
           p_type: ch.type,
-          p_content_mode: ch.contentMode,
+          p_content_mode: effMode,
           p_full_text_content: ch.text.trim(),
           p_chapter_pdf_url: cPdfUrl,
           p_total_pages: wCount > 0 ? Math.max(Math.ceil(wCount / 250), 1) : ch.pages,
@@ -752,7 +778,7 @@ function MultiChapterBookPublisher({
         if (chErr) throw chErr;
       }
 
-      notify(`✓ "${title.trim()}" বইটি মোট ${draftChapters.length} টি অধ্যায়সহ সফলভাবে প্রকাশিত হয়েছে!`);
+      notify(`✓ "${effectiveTitle}" বইটি মোট ${draftChapters.length} টি অধ্যায়সহ সফলভাবে সেভ ও প্রকাশিত হয়েছে!`);
       onPublished(bookId);
     } catch (er) {
       notify(friendlyError(er), "err");
@@ -765,13 +791,18 @@ function MultiChapterBookPublisher({
   return (
     <Card>
       <form onSubmit={publishAll} className="space-y-4">
-        <div>
-          <h3 className="text-base font-bold text-[#0F5132]">
-            ☁️ নতুন বই ও বহু-অধ্যায় প্রকাশ ফর্ম (অধ্যায় ১, ২, ৩... একসাথে বা ধাপে ধাপে)
-          </h3>
-          <p className="text-xs text-slate-600">
-            নিচে বইয়ের মূল তথ্য দিন এবং <strong>“+ আরেকটি অধ্যায় যোগ করুন”</strong> বাটনে ক্লিক করে যত খুশি অধ্যায় একসাথেই যুক্ত করুন (চাইলে পরেও যোগ করতে পারবেন)।
-          </p>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-base font-bold text-[#0F5132]">
+              ☁️ নতুন বই ও বহু-অধ্যায় প্রকাশ ফর্ম (অধ্যায় ১, ২, ৩... একসাথে বা ধাপে ধাপে)
+            </h3>
+            <p className="text-xs text-slate-600">
+              নিচে বইয়ের মূল তথ্য ও PDF/কভার ছবি দিয়ে ডান পাশের বা নিচের <strong>“💾 বই সেভ ও প্রকাশ করুন”</strong> বাটনে ক্লিক করুন।
+            </p>
+          </div>
+          <Btn type="submit" busy={busy} className="px-5 py-2.5 text-sm font-extrabold shadow">
+            💾 বই সেভ ও প্রকাশ করুন
+          </Btn>
         </div>
 
         {/* Book-Level Info */}
@@ -798,10 +829,32 @@ function MultiChapterBookPublisher({
               <label className="text-xs font-semibold">সার্কেলের ন্যূনতম সদস্যসংখ্যা</label>
               <input type="number" min={2} value={minMembers} onChange={(e) => setMinMembers(Math.max(2, Number(e.target.value) || 10))} className={inputCls} />
             </div>
-            <div className="md:col-span-2">
+            <div>
               <label className="block border border-dashed border-emerald-700 bg-white rounded-lg p-2.5 text-xs cursor-pointer">
-                <span className="font-semibold text-[#0F5132]">📄 সম্পূর্ণ বইয়ের একক PDF ফাইল (ঐচ্ছিক — যদি পুরো বই একটি PDF-এ থাকে):</span>
-                <input type="file" accept="application/pdf" onChange={(e) => setMasterPdfFile(e.target.files?.[0] ?? null)} className="mt-1 block w-full text-xs" />
+                <span className="font-semibold text-[#0F5132]">🖼️ বইয়ের কভার ছবি (ঐচ্ছিক থাম্বনেইল):</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={(e) => setCoverFile(e.target.files?.[0] ?? null)}
+                  className="mt-1 block w-full text-xs"
+                />
+              </label>
+            </div>
+            <div>
+              <label className="block border border-dashed border-emerald-700 bg-white rounded-lg p-2.5 text-xs cursor-pointer">
+                <span className="font-semibold text-[#0F5132]">📄 সম্পূর্ণ বইয়ের একক PDF ফাইল (ঐচ্ছিক):</span>
+                <input
+                  type="file"
+                  accept="application/pdf"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0] ?? null;
+                    setMasterPdfFile(f);
+                    if (f && !title.trim()) {
+                      setTitle(f.name.replace(/\.pdf$/i, "").replace(/[_-]+/g, " ").trim());
+                    }
+                  }}
+                  className="mt-1 block w-full text-xs"
+                />
               </label>
             </div>
             <div className="md:col-span-2">

@@ -567,13 +567,30 @@ export async function parseSparcBookXlsx(buffer: ArrayBuffer): Promise<ParsedMas
 
   const findSheet = (pattern: RegExp) => sheets.find((s) => pattern.test(s.name));
 
-  const s1 = findSheet(/^1_|book.*config/i);
-  const s2 = findSheet(/^2_|chapters/i);
-  const s3 = findSheet(/^3_|reading_matrix|slides/i);
-  const s4 = findSheet(/^4_|key_terms|objectives/i);
-  const s5 = findSheet(/^5_|exercises|answer_key/i);
-  const s6 = findSheet(/^6_|practical|writing_tasks/i);
-  const s7 = findSheet(/^7_|reading_text|chapter_text/i);
+  let s1 = findSheet(/^1[._\s-]|book.*config|config|metadata/i);
+  let s2 = findSheet(/^2[._\s-]|chapter.*setting|^chapters$/i);
+  const s3 = findSheet(/^3[._\s-]|reading[\s_-]*matrix|slide/i);
+  const s4 = findSheet(/^4[._\s-]|key[\s_-]*term|objective/i);
+  let s5 = findSheet(/^5[._\s-]|exercise|answer[\s_-]*key|questions?|quiz/i);
+  const s6 = findSheet(/^6[._\s-]|practical|writing[\s_-]*task/i);
+  const s7 = findSheet(/^7[._\s-]|reading[\s_-]*text|chapter[\s_-]*text/i);
+
+  // Fallback for single-sheet / custom-named workbooks (e.g., "Sheet1")
+  if (!s1 && !s2 && !s5 && sheets.length > 0) {
+    for (const candidate of sheets) {
+      const topText = candidate.rows
+        .slice(0, 6)
+        .map((r) => r.cells.join(" ").toLowerCase())
+        .join(" ");
+      if (!s5 && (topText.includes("question_en") || topText.includes("section_code") || topText.includes("q_no"))) {
+        s5 = candidate;
+      } else if (!s2 && (topText.includes("chapter_title") || topText.includes("printed_pages"))) {
+        s2 = candidate;
+      } else if (!s1 && (topText.includes("book_title") || topText.includes("app db key"))) {
+        s1 = candidate;
+      }
+    }
+  }
 
   if (!s1 && !s2 && !s5) {
     throw new Error(
@@ -583,13 +600,19 @@ export async function parseSparcBookXlsx(buffer: ArrayBuffer): Promise<ParsedMas
 
   const warnings: string[] = [];
 
-  // --- Sheet 1: Book & Circle Config ---
+  // --- Sheet 1: Book & Circle Config (Supports 4-col standard & 2-col Key|Value AI layouts) ---
   const cfg: Record<string, string> = {};
   for (const r of s1?.rows ?? []) {
-    const key = (r.cells[2] ?? "").trim();
-    const val = (r.cells[3] ?? "").trim();
-    if (key && key !== "App DB Key (For Dev)") {
-      cfg[key] = val;
+    const c2 = (r.cells[2] ?? "").trim();
+    const c3 = (r.cells[3] ?? "").trim();
+    const c0 = (r.cells[0] ?? "").trim();
+    const c1 = (r.cells[1] ?? "").trim();
+    if (c2 && c2 !== "App DB Key (For Dev)" && /^[a-z][a-z0-9_]+$/i.test(c2)) {
+      cfg[c2.toLowerCase()] = c3;
+    } else if (c0 && /^[a-z]+_[a-z0-9_]+$/i.test(c0)) {
+      cfg[c0.toLowerCase()] = c1;
+    } else if (c1 && /^[a-z]+_[a-z0-9_]+$/i.test(c1)) {
+      cfg[c1.toLowerCase()] = c2;
     }
   }
 
@@ -947,6 +970,15 @@ export async function parseSparcBookXlsx(buffer: ArrayBuffer): Promise<ParsedMas
     if (fullText) {
       ch.full_text_content = fullText;
     }
+  }
+
+  // If workbook has Sheet 1 metadata without explicit Sheet 2/5 rows yet, seed starter chapter(s)
+  if (chapterMap.size === 0 && (s1 || cfg.book_title)) {
+    const starterCount = Math.min(Math.max(Number(cfg.total_chapters ?? 1) || 1, 1), 30);
+    for (let i = 1; i <= starterCount; i++) {
+      ensureChapter(i);
+    }
+    warnings.push(`অধ্যায় তালিকা না থাকায় শিট ১ অনুযায়ী ${starterCount}টি প্রাথমিক অধ্যায় তৈরি করা হয়েছে।`);
   }
 
   // Finalize chapters sorted by chapter_no

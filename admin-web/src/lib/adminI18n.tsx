@@ -84,27 +84,54 @@ const PHRASE_MAP: [string, string][] = [
   ["📖 গবেষক (Researcher) • ⭐ সার্কেল লিড • 🎓 মেন্টর • 🤝 SPARC প্রতিনিধি • 🛡️ অ্যাডমিন", "📖 Researcher • ⭐ Batch Lead • 🎓 Mentor • 🤝 SPARC Rep • 🛡️ Admin"],
   ["কোনো ইউজার পাওয়া যায়নি।", "No users found."],
   ["ইউজার খুঁজুন", "Search users"],
-  ["① বই ও সব অধ্যায় তালিকা", "① Books & Chapters Catalog"],
+  ["📚 পূর্ণাঙ্গ বই ও বহু-অধ্যায় (Multi-Chapter) লাইব্রেরি স্টুডিও", "📚 Complete Book & Multi-Chapter Library Studio"],
+  ["পূর্ণাঙ্গ বই ও বহু-অধ্যায় (Multi-Chapter) লাইব্রেরি স্টুডিও", "Complete Book & Multi-Chapter Library Studio"],
+  ["টি বই)", "Books)"],
+  ["① বই ও সব অধ্যায় তালিকা", "① Books & All Chapters"],
+  ["বই ও সব অধ্যায় তালিকা", "Books & All Chapters"],
   ["② 📊 মাস্টার এক্সেল (.xlsx) ইম্পোর্ট", "② 📊 Master Excel (.xlsx) Import"],
-  ["③ + নতুন বই ও একসাথে বহু-অধ্যায় প্রকাশ (শুধু অ্যাডমিন)", "③ + Publish New Book & Multi-Chapter (Admin)"],
+  ["📊 মাস্টার এক্সেল (.xlsx) ইম্পোর্ট", "📊 Master Excel (.xlsx) Import"],
+  ["③ + নতুন বই ও একসাথে বহু-অধ্যায় প্রকাশ (শুধু অ্যাডমিন)", "③ + Add New Book & Multi-Chapter (Admin)"],
+  ["+ নতুন বই ও একসাথে বহু-অধ্যায় প্রকাশ", "+ Add New Book & Multi-Chapter"],
   ["④ 🎧 অধ্যায় আপলোডার (অধ্যায় ১..N) ও অডিও সিঙ্ক", "④ 🎧 Chapter Uploader (Ch 1..N) & Audio Sync"],
   ["⑤ ❓ কুইজ মোড, পাবলিশ ও প্রশ্ন ইমপোর্ট", "⑤ ❓ Quiz Mode, Publish & Question Import"],
   ["📘 ৫-ট্যাব স্টুডিও গাইড", "📘 5-Tab Studio Guide"],
   ["📘 লাইব্রেরি স্টুডিওর ৫টি ট্যাব ও গবেষক ভিউ গাইডলাইন", "📘 Library Studio 5-Tab & Researcher View Guide"],
   ["ওয়ান-স্টপ মাস্টার এক্সেল বুক লঞ্চপ্যাড (.xlsx)", "One-Stop Master Excel Book Launchpad (.xlsx)"],
+  ["AI প্রম্পট দিয়ে বইয়ের মাস্টার Excel তৈরি করুন এবং এক ক্লিকেই পুরো অ্যাপে নতুন বই হিসেবে সেভ করুন", "Generate your book's Master Excel with the AI Prompt and save it as a new book across the app in one click"],
   ["AI প্রম্পট দিয়ে বইয়ের মাস্টার Excel তৈরি করুন এবং এক ক্লিকেই পুরো অ্যাপে নতুন বই হিসেবে সেট করুন", "Generate your book's Master Excel with the AI Prompt and set it up across the entire app in one click"],
+  ["১. মাস্টার AI প্রম্পট কপি করে ChatGPT/Claude/Gemini-তে বইয়ের PDF যুক্ত করুন → ২. নিচে .xlsx ফাইল, কভার ছবি ও PDF নির্বাচন করুন → ৩. নিচের সবুজ “বই সেভ ও প্রকাশ করুন” বাটনে ক্লিক করুন।", "1. Copy the Master AI Prompt & attach your book PDF in ChatGPT/Claude/Gemini → 2. Select the .xlsx file, cover image & PDF below → 3. Click the green “Save & Publish Book” button below."],
   ["🤖 ১-ক্লিক মাস্টার AI প্রম্পট কপি", "🤖 1-Click Copy Master AI Prompt"],
   ["প্রম্পট কাস্টমাইজ", "Customize Prompt"],
   ["🤖 নতুন বইয়ের অধ্যায়ভিত্তিক এক্সারসাইজ, কুইজ ও ৭-শিট মাস্টার Excel তৈরির AI প্রম্পট", "🤖 AI Prompt to Generate Chapter-Wise Exercises, Quizzes & 7-Sheet Master Excel"],
   ["সম্পূর্ণ প্রম্পট কপি করুন", "Copy Full Prompt"],
+  ["১. এখানে ক্লিক করে মাস্টার .xlsx ফাইল নির্বাচন করুন", "1. Click here to select Master .xlsx file(s)"],
   ["১. এখানে ক্লিক করে মাস্টার .xlsx ফাইল দিন", "1. Click here to select Master .xlsx file(s)"],
+  ["একক পূর্ণাঙ্গ ফাইল অথবা একাধিক অধ্যায়-খণ্ড একসাথে সিলেক্ট করতে পারবেন (ঐচ্ছিক যদি শুধু PDF বই সেভ করেন)", "Select a single full workbook or multiple chapter-batch .xlsx files together (optional if saving a PDF book directly)"],
   ["একক পূর্ণাঙ্গ ফাইল অথবা একাধিক অধ্যায়-খণ্ড (Ch 1-4 + Ch 5-8) একসাথে সিলেক্ট করতে পারবেন", "Select a single full workbook or multiple chapter-batch .xlsx files together"],
   ["+ খণ্ড মার্জ", "+ Merge Batch"],
   ["২. বইয়ের কভার ছবি (থাম্বনেইল)", "2. Book Cover Image (Thumbnail)"],
   ["অথবা কভার ছবির লিংক (https://...)", "Or paste cover image URL (https://...)"],
   ["লাইব্রেরি কার্ড ও প্রমো ব্যানারে এই বইয়ের ছবিটি দেখাবে।", "Displayed on library cards and in-app promotional banners."],
   ["৩. বইয়ের মূল PDF সংযুক্ত করুন (ঐচ্ছিক)", "3. Attach Master Book PDF (Optional)"],
+  ["অথবা ক্লাউড PDF লিংক পেস্ট করুন (https://...)", "Or paste cloud PDF URL (https://...)"],
+  ["এক ক্লিকে বইয়ের PDF আপলোড ও সব অধ্যায়ের সাথে যুক্ত হয়ে সেভ হবে।", "Uploads and links the master PDF to all chapters on save."],
   ["মাস্টার এক্সেলের সাথেই এক ক্লিকে বইয়ের PDF আপলোড ও অধ্যায়সমূহের সাথে যুক্ত হয়ে যাবে।", "Uploads and links the master PDF to all chapters in one click."],
+  ["৪. বইয়ের তথ্য যাচাই ও সেভ করুন", "4. Review Book Details & Save"],
+  ["সেভ করার জন্য প্রস্তুত", "Ready to Save"],
+  [".xlsx ফাইল দিন অথবা নিচে বইয়ের শিরোনাম লিখুন", "Select .xlsx file or enter Book Title below"],
+  ["মাস্টার .xlsx ফাইল দিলে নিচের ঘরগুলো স্বয়ংক্রিয়ভাবে পূরণ হবে; আর .xlsx ছাড়া শুধু PDF ও কভার ছবি দিয়েও সরাসরি বই সেভ করা যাবে।", "Selecting a Master .xlsx auto-fills the fields below; you can also save a book directly with just a Title, Cover & PDF."],
+  ["💾 বই সেভ ও পুরো অ্যাপে প্রকাশ করুন", "💾 Save & Publish Book Across App"],
+  ["💾 বই সেভ ও প্রকাশ করুন", "💾 Save & Publish Book"],
+  ["বইয়ের শিরোনাম *", "Book Title *"],
+  ["বইয়ের নাম লিখুন (মাস্টার .xlsx বা PDF দিলে অটো পূরণ হবে)", "Enter book title (auto-filled when .xlsx or PDF is chosen)"],
+  ["লেখকের নাম", "Author Name"],
+  ["মোট অধ্যায়", "Total Chapters"],
+  ["✨ প্রমোশনাল ব্যানার, ২য়+ বই আনলক ফি ও কুইজ সেটিংস", "✨ Promo Banner, 2nd+ Book Unlock Fee & Quiz Settings"],
+  ["সেভ মোড নির্বাচন করুন", "Select Save Mode"],
+  ["🆕 নতুন বই হিসেবে সেভ করুন", "🆕 Save as New Book"],
+  ["➕ বিদ্যমান বই আপডেট / অধ্যায় যোগ", "➕ Update Existing Book / Append Chapters"],
+  ["কোন বইয়ে সেভ / আপডেট করবেন? (অন্য অধ্যায় অক্ষুণ্ন থাকবে)", "Target Book to Save / Update (Other chapters remain intact)"],
   ["📖 বইয়ের পৃষ্ঠা নম্বর", "📖 Book Page Refs"],
   ["🌐 দ্বিভাষিক (EN + BN)", "🌐 Bilingual (EN + BN)"],
   ["🎮 কুইজ ও আর্কেড উত্তরপত্র", "🎮 Quiz & Arcade Answer Keys"],
@@ -113,7 +140,11 @@ const PHRASE_MAP: [string, string][] = [
   ["২য়+ বইয়ের ব্যাচ ফি (৳, ১ম বই ফ্রি)", "2nd+ Book Batch Fee (BDT, 1st Free)"],
   ["প্রমো ব্যাজ (স্লাইডার/পপআপ)", "Promo Badge (Slider/Popup)"],
   ["কুইজ উত্তর প্রকাশের মোড", "Quiz Answer Release Mode"],
+  ["প্রতি প্রশ্নে তাৎক্ষণিক ফলাফল", "Instant Feedback per Question"],
+  ["সব জমা দেওয়ার পর ফলাফল", "Feedback on Final Submit"],
+  ["পরীক্ষা মোড (উত্তর পরে পাবলিশ)", "Exam Mode (Delayed Answer Publish)"],
   ["প্রমোশনাল হেডলাইন (অন্য বইয়ের সদস্যদের কাছে এই বইয়ের স্টাডি ব্যাচের বিজ্ঞাপনে দেখাবে)", "Promotional Headline (Shown to members of other books in promo banners/popups)"],
+  ["এই বইয়ের স্টাডি সার্কেল ব্যাচের আকর্ষণীয় ১ বাক্যের বিবরণ...", "Compelling 1-sentence promo hook for this book's study batch..."],
   ["🆕 নতুন বই হিসেবে সেট করুন", "🆕 Set Up as New Book"],
   ["➕ বিদ্যমান বইয়ে অধ্যায় যোগ / আপডেট", "➕ Append / Update Chapters in Existing Book"],
   ["কোন বইয়ে অধ্যায় যোগ বা আপডেট করবেন? (অন্য অধ্যায় অক্ষুণ্ন থাকবে)", "Target Book to Append / Update Chapters (Other chapters remain intact)"],
@@ -131,6 +162,8 @@ const PHRASE_MAP: [string, string][] = [
   ["কোন বইটি আপডেট করবেন?", "Which book to update?"],
   ["☁️ নতুন বই ও বহু-অধ্যায় প্রকাশ ফর্ম (অধ্যায় ১, ২, ৩... একসাথে বা ধাপে ধাপে)", "☁️ New Book & Multi-Chapter Publisher (Chapters 1, 2, 3... together or step-by-step)"],
   ["১. বইয়ের মূল তথ্য", "1. Core Book Metadata"],
+  ["🖼️ বইয়ের কভার ছবি (ঐচ্ছিক থাম্বনেইল):", "🖼️ Book Cover Image (Optional Thumbnail):"],
+  ["📄 সম্পূর্ণ বইয়ের একক PDF ফাইল (ঐচ্ছিক):", "📄 Full-Book Single PDF (Optional):"],
   ["হার্ডকপি মূল্য (৳)", "Hardcopy Price (BDT)"],
   ["১ম অধ্যায় ফ্রি", "Chapter 1 Free"],
   ["১ম অধ্যায় সবাইকে ফ্রি পড়তে দিন", "Allow everyone to read Chapter 1 for free"],
@@ -218,16 +251,13 @@ const PHRASE_MAP: [string, string][] = [
   ["লেখক", "Author"],
   ["বইয়ের নাম", "Book Title"],
   ["অধ্যায়", "Chapter"],
-  ["অধ্যায়", "Chapter"],
   ["পৃষ্ঠা", "pages"],
   ["সদস্য", "members"],
   ["মেন্টর:", "Mentor:"],
   ["মেন্টর", "Mentor"],
   ["গবেষক", "Researcher"],
   ["অ্যাডমিন", "Admin"],
-  ["দিন", "days"],
   ["সক্রিয়", "Active"],
-  ["সক্রিয়", "Active"],
   ["পেন্ডিং", "Pending"],
   ["সম্পন্ন", "Completed"],
   ["ইমেইল", "Email"],
@@ -243,15 +273,20 @@ const PHRASE_MAP: [string, string][] = [
   ["— নেই —", "— None —"],
 ];
 
+const SORTED_NORMALIZED_PHRASE_MAP: [string, string][] = [...PHRASE_MAP]
+  .map(([bn, en]): [string, string] => [bn.normalize("NFC"), en])
+  .sort((a, b) => b[0].length - a[0].length);
+
 export function translateAdminTextToEnglish(raw: string): string {
   if (!raw || !/[\u0980-\u09FF]/.test(raw)) return raw;
-  let out = raw;
-  for (const [bn, en] of PHRASE_MAP) {
+  let out = raw.normalize("NFC");
+  for (const [bn, en] of SORTED_NORMALIZED_PHRASE_MAP) {
     if (out.includes(bn)) {
       out = out.split(bn).join(en);
     }
   }
   out = bnDigitsToEn(out);
+  out = out.replace(/(\d+)\s*দিন/g, "$1 days");
   return out;
 }
 

@@ -1508,13 +1508,25 @@ private fun CloudMediaUploadBottomSheet(
 
     var isUploading by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    var directChapterText by remember { mutableStateOf("") }
+    var directSubtitleRaw by remember { mutableStateOf("") }
+    var selectedContentMode by remember { mutableStateOf("pdf") }
 
     val pdfLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) {
             pickedPdfUri = uri
-            pickedPdfLabel = resolveDisplayName(context, uri, "paper.pdf")
+            val name = resolveDisplayName(context, uri, "paper.pdf")
+            pickedPdfLabel = name
+            if (newBookTitle.isBlank()) {
+                newBookTitle = name
+                    .removeSuffix(".pdf")
+                    .removeSuffix(".PDF")
+                    .replace('_', ' ')
+                    .replace('-', ' ')
+                    .trim()
+            }
             errorMsg = null
         }
     }
@@ -1558,11 +1570,16 @@ private fun CloudMediaUploadBottomSheet(
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .imePadding()
-                .heightIn(max = 660.dp)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .heightIn(max = 680.dp)
         ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
             Text(
                 text = tr("☁️ বই / গবেষক PDF ও অনুশীলনী টেমপ্লেট আপলোড", "☁️ Upload Author/Researcher PDF & Exercise Template"),
                 style = MaterialTheme.typography.titleLarge,
@@ -1609,23 +1626,10 @@ private fun CloudMediaUploadBottomSheet(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(tr("অধ্যায় নম্বর:", "Target Chapter #:"), fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(1, 2, 3).forEach { ch ->
-                            val active = chapterNo == ch
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = if (active) p.primary else p.cardAlt,
-                                modifier = Modifier.clickable { chapterNo = ch }
-                            ) {
-                                Text(
-                                    text = "Ch $ch",
-                                    color = if (active) Color.White else p.text,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                )
-                            }
-                        }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedButton(onClick = { chapterNo = (chapterNo - 1).coerceAtLeast(1) }) { Text("-") }
+                        Text("Ch $chapterNo", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, color = p.primary)
+                        OutlinedButton(onClick = { chapterNo += 1 }) { Text("+") }
                     }
                 }
             } else {
@@ -1682,9 +1686,6 @@ private fun CloudMediaUploadBottomSheet(
                 }
             }
 
-            var directChapterText by remember { mutableStateOf("") }
-            var directSubtitleRaw by remember { mutableStateOf("") }
-            var selectedContentMode by remember { mutableStateOf("text") }
             val directTextLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.OpenDocument()
             ) { uri: Uri? ->
@@ -1899,73 +1900,88 @@ private fun CloudMediaUploadBottomSheet(
                     )
                 }
             }
-
-            errorMsg?.let { err ->
-                Text(err, color = MaterialTheme.colorScheme.error, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             }
 
-            if (isUploading) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.5.dp, color = p.primary)
-                    Text(
-                        tr("সার্ভারে বইয়ের টেক্সট, টাইমস্ট্যাম্প ও মিডিয়া আপলোড হচ্ছে...", "Syncing text, word-timestamps & media to Server..."),
-                        fontSize = 12.sp,
-                        color = p.primary,
-                        fontWeight = FontWeight.Bold
-                    )
+            HorizontalDivider(color = p.border)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(p.card)
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                errorMsg?.let { err ->
+                    Text(err, color = MaterialTheme.colorScheme.error, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 }
-            }
 
-            SparcPrimaryButton(
-                text = if (isUploading) {
-                    tr("আপলোড হচ্ছে...", "Uploading...")
-                } else {
-                    tr("☁️ আপলোড ও পাঠচক্রে প্রকাশ করুন", "☁️ Upload & Publish to Study Circle")
-                },
-                enabled = !isUploading,
-                onClick = {
-                    scope.launch {
-                        isUploading = true
-                        errorMsg = null
-                        val pdfBytes = pickedPdfUri?.let { uri ->
-                            withContext(Dispatchers.IO) {
-                                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                            }
-                        }
-                        val audioBytes = pickedAudioUri?.let { uri ->
-                            withContext(Dispatchers.IO) {
-                                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                            }
-                        }
-                        val targetBook = books.getOrNull(selectedBookIdx)
-                        val res = repository.uploadBookPdfAndAudio(
-                            targetBook = targetBook,
-                            isNewBook = mode == 1,
-                            newTitle = newBookTitle,
-                            newAuthor = newBookAuthor,
-                            newPriceBdt = newBookPrice.toDoubleOrNull() ?: 0.0,
-                            chapterNo = chapterNo,
-                            pdfBytes = pdfBytes,
-                            pdfFileName = pickedPdfLabel,
-                            audioBytes = audioBytes,
-                            audioFileName = pickedAudioLabel,
-                            sourceAttribution = sourceAttribution,
-                            permissionDeclared = permissionChecked,
-                            exerciseTemplateRaw = inlineTemplateRaw.takeIf { it.isNotBlank() },
-                            directTextContent = directChapterText,
-                            contentMode = selectedContentMode,
-                            subtitleRaw = directSubtitleRaw
+                if (isUploading) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.5.dp, color = p.primary)
+                        Text(
+                            tr("সার্ভারে বই ও মিডিয়া সেভ হচ্ছে...", "Saving book, text & media to Server..."),
+                            fontSize = 12.sp,
+                            color = p.primary,
+                            fontWeight = FontWeight.Bold
                         )
-                        isUploading = false
-                        res.onSuccess { onDismiss() }
-                            .onFailure { errorMsg = it.message }
                     }
                 }
-            )
-            Spacer(Modifier.height(18.dp))
+
+                SparcPrimaryButton(
+                    text = if (isUploading) {
+                        tr("সেভ হচ্ছে...", "Saving...")
+                    } else {
+                        tr("💾 বই সেভ ও পাঠচক্রে প্রকাশ করুন", "💾 Save Book & Publish to Study Circle")
+                    },
+                    enabled = !isUploading,
+                    onClick = {
+                        scope.launch {
+                            isUploading = true
+                            errorMsg = null
+                            val pdfBytes = pickedPdfUri?.let { uri ->
+                                withContext(Dispatchers.IO) {
+                                    context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                                }
+                            }
+                            val audioBytes = pickedAudioUri?.let { uri ->
+                                withContext(Dispatchers.IO) {
+                                    context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                                }
+                            }
+                            val effectiveMode =
+                                if (pdfBytes != null && directChapterText.isBlank() && directSubtitleRaw.isBlank()) {
+                                    "pdf"
+                                } else {
+                                    selectedContentMode
+                                }
+                            val targetBook = books.getOrNull(selectedBookIdx)
+                            val res = repository.uploadBookPdfAndAudio(
+                                targetBook = targetBook,
+                                isNewBook = mode == 1,
+                                newTitle = newBookTitle,
+                                newAuthor = newBookAuthor,
+                                newPriceBdt = newBookPrice.toDoubleOrNull() ?: 0.0,
+                                chapterNo = chapterNo,
+                                pdfBytes = pdfBytes,
+                                pdfFileName = pickedPdfLabel,
+                                audioBytes = audioBytes,
+                                audioFileName = pickedAudioLabel,
+                                sourceAttribution = sourceAttribution,
+                                permissionDeclared = permissionChecked,
+                                exerciseTemplateRaw = inlineTemplateRaw.takeIf { it.isNotBlank() },
+                                directTextContent = directChapterText,
+                                contentMode = effectiveMode,
+                                subtitleRaw = directSubtitleRaw
+                            )
+                            isUploading = false
+                            res.onSuccess { onDismiss() }
+                                .onFailure { errorMsg = it.message }
+                        }
+                    }
+                )
+            }
         }
     }
 }
