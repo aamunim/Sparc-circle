@@ -416,11 +416,11 @@ export default function SparcAdminPortal({
               <p className="text-[11px] text-muted hidden sm:block">
                 {liveConnected
                   ? isBn
-                    ? "লাইভ সিঙ্ক সক্রিয়"
-                    : "Live sync active"
+                    ? "🟢 রিয়েলটাইম ডেটাবেস সংযুক্ত • ফর্ম বা ফাইল সংরক্ষণ করতে Save বাটনে চাপুন"
+                    : "🟢 Realtime DB Connected • Click Save on forms to store uploads"
                   : isBn
-                  ? "সার্ভারে সংযুক্ত"
-                  : "Connected to server"}
+                  ? "সার্ভারে সংযুক্ত • ফর্ম বা ফাইল সংরক্ষণ করতে Save বাটনে চাপুন"
+                  : "Connected to server • Click Save on forms to store uploads"}
               </p>
             </div>
           </div>

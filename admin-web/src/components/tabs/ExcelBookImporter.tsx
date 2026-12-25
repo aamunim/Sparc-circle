@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -16,6 +16,7 @@ import {
   Sparkles,
   Trash2,
 } from "lucide-react";
+import { buildBookCategoryOptions } from "@/lib/bookCategories";
 import { friendlyError, server } from "@/lib/server";
 import { buildFallbackBookCoverDataUri } from "@/lib/webappData";
 import {
@@ -30,12 +31,14 @@ interface BookOption {
   id: string;
   title: string;
   author: string;
+  category?: string;
 }
 
 interface Props {
   existingBooks: BookOption[];
   notify: (msg: string, tone?: "ok" | "err") => void;
   onImported: (bookId: string) => void;
+  onUnsavedChange?: (hasUnsaved: boolean) => void;
 }
 
 type PreviewTab = "chapters" | "config" | "matrix" | "terms" | "questions" | "practical";
@@ -89,7 +92,12 @@ function cleanBookTitleFromFilename(fileName: string): string {
     .trim();
 }
 
-export default function ExcelBookImporter({ existingBooks, notify, onImported }: Props) {
+export default function ExcelBookImporter({
+  existingBooks,
+  notify,
+  onImported,
+  onUnsavedChange,
+}: Props) {
   const [loadedWorkbooks, setLoadedWorkbooks] = useState<
     { name: string; wb: ParsedMasterBookWorkbook }[]
   >([]);
@@ -107,7 +115,7 @@ export default function ExcelBookImporter({ existingBooks, notify, onImported }:
   const [bookTitleInput, setBookTitleInput] = useState<string>("");
   const [bookAuthorInput, setBookAuthorInput] = useState<string>("");
   const [bookCategoryInput, setBookCategoryInput] = useState<string>("Research Methods");
-  const [totalChaptersInput, setTotalChaptersInput] = useState<number>(5);
+  const [totalChaptersInput, setTotalChaptersInput] = useState<number>(1);
 
   // Import configuration & One-Stop Assets (Cover + PDF + Promo + Batch Fee)
   const [targetMode, setTargetMode] = useState<"new" | "existing">("new");
@@ -133,6 +141,28 @@ export default function ExcelBookImporter({ existingBooks, notify, onImported }:
   const [previewTab, setPreviewTab] = useState<PreviewTab>("chapters");
   const [importing, setImporting] = useState<boolean>(false);
   const [statusMsg, setStatusMsg] = useState<string>("");
+
+  const categoryOptions = useMemo(
+    () =>
+      buildBookCategoryOptions(
+        existingBooks.map((b) => b.category),
+        bookCategoryInput
+      ),
+    [existingBooks, bookCategoryInput]
+  );
+
+  const hasUnsavedSelection =
+    Boolean(parsed) ||
+    loadedWorkbooks.length > 0 ||
+    Boolean(coverFile) ||
+    Boolean(pdfFile) ||
+    Boolean(bookTitleInput.trim()) ||
+    Boolean(coverUrlOverride.trim()) ||
+    Boolean(pdfUrlOverride.trim());
+
+  useEffect(() => {
+    onUnsavedChange?.(hasUnsavedSelection);
+  }, [hasUnsavedSelection, onUnsavedChange]);
 
   const activePromptText = buildMasterXlsxAiPrompt({
     bookTitle: promptBookTitle.trim() || bookTitleInput.trim() || undefined,
@@ -204,8 +234,8 @@ export default function ExcelBookImporter({ existingBooks, notify, onImported }:
 
       notify(
         combinedList.length > 1
-          ? `✓ ${combinedList.length}টি .xlsx খণ্ড মার্জ হয়ে "${merged.book.title}" প্রস্তুত (${merged.stats.totalChapters}টি অধ্যায়, ${merged.stats.totalQuestions}টি প্রশ্ন)! এখন নিচের "বই সেভ ও প্রকাশ করুন" বাটনে চাপুন।`
-          : `✓ "${merged.book.title}" সফলভাবে লোড হয়েছে (${merged.stats.totalChapters}টি অধ্যায়, ${merged.stats.totalQuestions}টি প্রশ্ন)! এখন নিচের "বই সেভ ও প্রকাশ করুন" বাটনে চাপুন।`,
+          ? `✓ ${combinedList.length}টি .xlsx খণ্ড মার্জ হয়ে "${merged.book.title}" প্রস্তুত (${merged.stats.totalChapters}টি অধ্যায়, ${merged.stats.totalQuestions}টি প্রশ্ন)! এখন "💾 বই সেভ ও প্রকাশ করুন" বাটনে চাপুন।`
+          : `✓ "${merged.book.title}" সফলভাবে লোড হয়েছে (${merged.stats.totalChapters}টি অধ্যায়, ${merged.stats.totalQuestions}টি প্রশ্ন)! এখন "💾 বই সেভ ও প্রকাশ করুন" বাটনে চাপুন।`,
         "ok"
       );
     } catch (er) {
@@ -228,7 +258,7 @@ export default function ExcelBookImporter({ existingBooks, notify, onImported }:
     try {
       const previewUri = await fileToCompressedDataUri(file);
       setCoverPreviewDataUri(previewUri);
-      notify(`✓ কভার ছবি নির্বাচিত: ${file.name}`, "ok");
+      notify(`✓ কভার ছবি নির্বাচিত: ${file.name} — সংরক্ষণ করতে "💾 বই সেভ ও প্রকাশ করুন" বাটনে চাপুন।`, "ok");
     } catch {
       setCoverPreviewDataUri("");
     }
@@ -248,7 +278,7 @@ export default function ExcelBookImporter({ existingBooks, notify, onImported }:
         }
       }
     }
-    notify(`✓ বইয়ের PDF নির্বাচিত: ${file.name} — এখন নিচের "বই সেভ ও প্রকাশ করুন" বাটনে ক্লিক করুন।`, "ok");
+    notify(`✓ বইয়ের PDF নির্বাচিত: ${file.name} — সংরক্ষণ করতে "💾 বই সেভ ও প্রকাশ করুন" বাটনে চাপুন।`, "ok");
   };
 
   const clearLoadedWorkbooks = () => {
@@ -265,7 +295,8 @@ export default function ExcelBookImporter({ existingBooks, notify, onImported }:
       bookTitleInput.trim() ||
       parsed?.book.title?.trim() ||
       existingTarget?.title?.trim() ||
-      (pdfFile ? cleanBookTitleFromFilename(pdfFile.name) : "");
+      (pdfFile ? cleanBookTitleFromFilename(pdfFile.name) : "") ||
+      (loadedWorkbooks[0]?.name ? cleanBookTitleFromFilename(loadedWorkbooks[0].name) : "");
 
     if (!effectiveTitle) {
       notify(
@@ -299,34 +330,9 @@ export default function ExcelBookImporter({ existingBooks, notify, onImported }:
         finalCoverUrl = await uploadBookAssetToStorage("covers", coverFile);
       }
 
-      // Build chapters list: from parsed .xlsx if available; else starter chapters for new book, or empty array when only updating cover/PDF of an existing book
+      // If .xlsx is parsed, import all parsed chapters; otherwise save the core book metadata cleanly without forcing dummy chapters!
       const safeChapterCount = Math.min(Math.max(1, Number(totalChaptersInput) || 1), 40);
-      const chaptersPayload = parsed
-        ? parsed.chapters
-        : targetMode === "existing" && existingTarget
-        ? []
-        : Array.from({ length: safeChapterCount }, (_, idx) => ({
-            chapter_no: idx + 1,
-            title: `অধ্যায় ${idx + 1}`,
-            title_en: `Chapter ${idx + 1}`,
-            type: "standard",
-            printed_pages: "",
-            pdf_pages: "",
-            total_pages: 15,
-            default_reading_minutes: 60,
-            sessions_req: 1,
-            sections: [],
-            reading_matrix: [],
-            slide_plan: [],
-            key_terms: [],
-            flash_notes: [],
-            learning_outcomes: [],
-            questions: [],
-            practical_task: {},
-            writing_task_prompt: "",
-            min_words: 500,
-            max_words: 700,
-          }));
+      const chaptersPayload = parsed ? parsed.chapters : [];
 
       const baseBook = parsed?.book ?? {
         subtitle: "SPARC Study Circle Edition",
@@ -402,13 +408,18 @@ export default function ExcelBookImporter({ existingBooks, notify, onImported }:
         batch_name?: string | null;
       };
 
+      // Reset unsaved draft flags cleanly before switching back to catalog
       setStatusMsg("");
+      setLoadedWorkbooks([]);
+      setParsed(null);
+      setCoverFile(null);
+      setPdfFile(null);
+      onUnsavedChange?.(false);
+
       notify(
-        `🎉 "${out.book_title ?? effectiveTitle}" সফলভাবে সেভ ও প্রকাশিত হয়েছে! (${
-          out.chapters_upserted ?? chaptersPayload.length
-        }টি অধ্যায়${
-          (out.questions_imported ?? 0) > 0 ? `, ${out.questions_imported}টি প্রশ্ন` : ""
-        }${out.batch_name ? ` ও "${out.batch_name}" প্রস্তুত` : ""})`,
+        `🎉 "${out.book_title ?? effectiveTitle}" সফলভাবে সার্ভারে সেভ হয়েছে!${
+          (out.chapters_upserted ?? 0) > 0 ? ` (${out.chapters_upserted}টি অধ্যায়` : " (মূল বই সংরক্ষিত"
+        }${(out.questions_imported ?? 0) > 0 ? `, ${out.questions_imported}টি প্রশ্ন)` : ")"}`,
         "ok"
       );
       onImported(out.book_id ?? "");
@@ -430,14 +441,6 @@ export default function ExcelBookImporter({ existingBooks, notify, onImported }:
       0
     );
 
-  const hasReadyContent =
-    Boolean(parsed) ||
-    Boolean(bookTitleInput.trim()) ||
-    Boolean(pdfFile) ||
-    Boolean(pdfUrlOverride.trim()) ||
-    Boolean(coverFile) ||
-    Boolean(coverUrlOverride.trim());
-
   return (
     <div className="space-y-5">
       {/* Top Banner + 1-Click Master AI Prompt & Official .xlsx Template Download */}
@@ -448,10 +451,10 @@ export default function ExcelBookImporter({ existingBooks, notify, onImported }:
               <Sparkles className="w-3.5 h-3.5" /> ওয়ান-স্টপ মাস্টার এক্সেল বুক লঞ্চপ্যাড (.xlsx)
             </span>
             <h3 className="text-lg font-bold">
-              AI প্রম্পট দিয়ে বইয়ের মাস্টার Excel তৈরি করুন এবং এক ক্লিকেই পুরো অ্যাপে নতুন বই হিসেবে সেভ করুন
+              AI প্রম্পট দিয়ে বইয়ের মাস্টার Excel তৈরি করুন এবং নিচের Save বাটনে চাপ দিয়ে পুরো অ্যাপে সেট করুন
             </h3>
             <p className="text-xs text-emerald-100 leading-relaxed">
-              ১. মাস্টার AI প্রম্পট কপি করে ChatGPT/Claude/Gemini-তে বইয়ের PDF যুক্ত করুন → ২. নিচে .xlsx ফাইল, কভার ছবি ও PDF নির্বাচন করুন → ৩. নিচের সবুজ &ldquo;বই সেভ ও প্রকাশ করুন&rdquo; বাটনে ক্লিক করুন।
+              ১. মাস্টার AI প্রম্পট কপি করে ChatGPT/Claude/Gemini-তে বইয়ের PDF যুক্ত করুন → ২. নিচে .xlsx ফাইল, কভার ছবি ও PDF নির্বাচন করুন → ৩. ফাইল নির্বাচনের পর ঠিক নিচের সবুজ &ldquo;💾 বই সেভ ও প্রকাশ করুন&rdquo; বাটনে ক্লিক করে সার্ভারে সেভ করুন।
             </p>
           </div>
 
@@ -529,8 +532,8 @@ export default function ExcelBookImporter({ existingBooks, notify, onImported }:
         )}
       </Card>
 
-      {/* Step 1: One-Stop 3-Box Upload Strip (.xlsx Workbook/Batches + Cover Image + Master PDF) */}
-      <Card className="space-y-4">
+      {/* Step 1: One-Stop 3-Box Upload Strip WITH DIRECT INLINE SAVE BAR */}
+      <Card className="space-y-4 border-2 border-emerald-300">
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
           {/* Box 1: Excel File(s) Input + Multi-Batch Merge */}
           <div className="space-y-2">
@@ -545,7 +548,7 @@ export default function ExcelBookImporter({ existingBooks, notify, onImported }:
                     : "১. এখানে ক্লিক করে মাস্টার .xlsx ফাইল নির্বাচন করুন"}
                 </p>
                 <p className="text-[11px] text-slate-500">
-                  একক পূর্ণাঙ্গ ফাইল অথবা একাধিক অধ্যায়-খণ্ড একসাথে সিলেক্ট করতে পারবেন (ঐচ্ছিক যদি শুধু PDF বই সেভ করেন)
+                  একক পূর্ণাঙ্গ ফাইল অথবা একাধিক অধ্যায়-খণ্ড একসাথে সিলেক্ট করতে পারবেন
                 </p>
               </div>
               <input
@@ -673,42 +676,64 @@ export default function ExcelBookImporter({ existingBooks, notify, onImported }:
             <span>{parseErr}</span>
           </div>
         )}
+
+        {/* DIRECT INLINE SAVE BAR RIGHT INSIDE THE UPLOAD CARD */}
+        <div
+          className={`p-3.5 rounded-xl border flex flex-wrap items-center justify-between gap-3 ${
+            hasUnsavedSelection
+              ? "bg-amber-50 border-amber-300"
+              : "bg-emerald-50/60 border-emerald-200"
+          }`}
+        >
+          <div className="text-xs space-y-0.5 max-w-2xl">
+            {hasUnsavedSelection ? (
+              <p className="font-extrabold text-amber-950">
+                🟡 অসংরক্ষিত ফাইল/তথ্য প্রস্তুত আছে — সার্ভারে স্থায়ীভাবে সংরক্ষণ করতে ডান পাশের “💾 বই সেভ ও প্রকাশ করুন” বাটনে ক্লিক করুন (Refresh চাপলে ফাইল সেভ হবে না)।
+              </p>
+            ) : (
+              <p className="font-semibold text-slate-700">
+                ℹ️ উপরে মাস্টার .xlsx ফাইল (অথবা নিচে বইয়ের নাম + কভার/PDF) নির্বাচন করে ডান পাশের “💾 বই সেভ ও প্রকাশ করুন” বাটনে ক্লিক করুন।
+              </p>
+            )}
+            {statusMsg && <p className="text-emerald-900 font-bold">⏳ {statusMsg}</p>}
+          </div>
+
+          <Btn
+            busy={importing}
+            onClick={handleSaveAndPublishBook}
+            className="px-6 py-2.5 text-sm font-extrabold shadow-md"
+          >
+            <Save className="w-4 h-4 mr-1.5" /> 💾 বই সেভ ও প্রকাশ করুন
+          </Btn>
+        </div>
       </Card>
 
-      {/* Step 2: ALWAYS-VISIBLE Book Save & Publish Control Panel (Works with OR without .xlsx!) */}
-      <Card className="space-y-4 border-2 border-emerald-400 bg-white shadow-sm">
+      {/* Step 2: ALWAYS-VISIBLE Book Details, Category Dropdown, Validation Preview & Bottom Save */}
+      <Card className="space-y-4 border border-slate-200 bg-white shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200">
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h3 className="text-base font-extrabold text-slate-900 flex items-center gap-1.5">
-                <Save className="w-4 h-4 text-[#0F5132]" /> ৪. বইয়ের তথ্য যাচাই ও সেভ করুন
+                <Save className="w-4 h-4 text-[#0F5132]" /> ৪. বইয়ের মেটাডেটা, ক্যাটাগরি ও প্রিভিউ যাচাই
               </h3>
               {parsed ? (
                 <Pill tone="emerald">
                   <CheckCircle2 className="w-3 h-3" /> এক্সেল ভ্যালিডেটেড ({parsed.stats.totalChapters} অধ্যায়,{" "}
                   {parsed.stats.totalQuestions} প্রশ্ন)
                 </Pill>
-              ) : hasReadyContent ? (
-                <Pill tone="blue">সেভ করার জন্য প্রস্তুত</Pill>
+              ) : hasUnsavedSelection ? (
+                <Pill tone="amber">অসংরক্ষিত ড্রাফট (Save বাটনে চাপুন)</Pill>
               ) : (
-                <Pill tone="amber">.xlsx ফাইল দিন অথবা নিচে বইয়ের শিরোনাম লিখুন</Pill>
+                <Pill tone="slate">.xlsx ফাইল অথবা বইয়ের শিরোনাম দিন</Pill>
               )}
             </div>
             <p className="text-xs text-slate-600 mt-0.5">
-              মাস্টার .xlsx ফাইল দিলে নিচের ঘরগুলো স্বয়ংক্রিয়ভাবে পূরণ হবে; আর .xlsx ছাড়া শুধু PDF ও কভার ছবি দিয়েও সরাসরি বই সেভ করা যাবে।
+              মাস্টার .xlsx ফাইল দিলে নিচের ঘরগুলো স্বয়ংক্রিয়ভাবে পূরণ হবে; আর .xlsx ছাড়া শুধু বইয়ের মেটাডেটা, কভার ও PDF-ও সেভ করা যাবে।
             </p>
           </div>
-
-          <Btn
-            busy={importing}
-            onClick={handleSaveAndPublishBook}
-            className="px-5 py-2.5 text-sm font-extrabold shadow"
-          >
-            <Save className="w-4 h-4 mr-1.5" /> 💾 বই সেভ ও পুরো অ্যাপে প্রকাশ করুন
-          </Btn>
         </div>
 
-        {/* Editable Core Book Info Row (Always visible!) */}
+        {/* Editable Core Book Info Row with Selectable Category Dropdown */}
         <div className="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
           <div className="md:col-span-2">
             <label className="font-bold text-slate-800 block mb-1">বইয়ের শিরোনাম *</label>
@@ -731,12 +756,17 @@ export default function ExcelBookImporter({ existingBooks, notify, onImported }:
           <div className="grid grid-cols-2 gap-2">
             <div>
               <label className="font-bold text-slate-800 block mb-1">ক্যাটাগরি</label>
-              <input
+              <select
                 value={bookCategoryInput}
                 onChange={(e) => setBookCategoryInput(e.target.value)}
-                placeholder="Research Methods"
-                className={inputCls}
-              />
+                className={`${inputCls} bg-white`}
+              >
+                {categoryOptions.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </select>
             </div>
             <div>
               <label className="font-bold text-slate-800 block mb-1">মোট অধ্যায়</label>
@@ -844,7 +874,6 @@ export default function ExcelBookImporter({ existingBooks, notify, onImported }:
               )}
             </div>
 
-            {/* Pre-Flight Quality Checklist */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
               <div className="p-2.5 rounded-xl bg-emerald-50/70 border border-emerald-200 flex items-center justify-between">
                 <span className="font-semibold text-slate-800">📖 বইয়ের পৃষ্ঠা নম্বর</span>
@@ -911,7 +940,6 @@ export default function ExcelBookImporter({ existingBooks, notify, onImported }:
               </div>
             )}
 
-            {/* Preview Sub-tabs */}
             <div className="flex flex-wrap gap-1.5 bg-slate-100 p-1.5 rounded-xl text-xs font-semibold">
               {(
                 [
@@ -948,7 +976,6 @@ export default function ExcelBookImporter({ existingBooks, notify, onImported }:
               ))}
             </div>
 
-            {/* Preview Content Area */}
             <div className="max-h-80 overflow-y-auto rounded-xl border border-slate-200 p-3.5 bg-slate-50/60 text-xs space-y-2">
               {previewTab === "config" && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -1149,7 +1176,7 @@ export default function ExcelBookImporter({ existingBooks, notify, onImported }:
           </div>
         )}
 
-        {/* Target Book Mode & Bottom Save & Publish Action Bar (ALWAYS VISIBLE!) */}
+        {/* Target Book Mode & Bottom Save & Publish Action Bar */}
         <div className="p-4 rounded-xl bg-emerald-50/70 border border-emerald-200 space-y-3">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
             <div className="space-y-1">
@@ -1175,6 +1202,7 @@ export default function ExcelBookImporter({ existingBooks, notify, onImported }:
                       if (chosen && !parsed && !bookTitleInput.trim()) {
                         setBookTitleInput(chosen.title);
                         setBookAuthorInput(chosen.author);
+                        if (chosen.category) setBookCategoryInput(chosen.category);
                       }
                     }}
                     className={`flex-1 py-2 px-3 rounded-lg border font-semibold cursor-pointer ${
@@ -1203,6 +1231,7 @@ export default function ExcelBookImporter({ existingBooks, notify, onImported }:
                     if (b && !parsed) {
                       setBookTitleInput(b.title);
                       setBookAuthorInput(b.author);
+                      if (b.category) setBookCategoryInput(b.category);
                     }
                   }}
                   className={inputCls}
@@ -1216,12 +1245,6 @@ export default function ExcelBookImporter({ existingBooks, notify, onImported }:
               </div>
             )}
           </div>
-
-          {statusMsg && (
-            <div className="px-3 py-2 rounded-lg bg-amber-50 border border-amber-200 text-xs font-bold text-amber-950">
-              ⏳ {statusMsg}
-            </div>
-          )}
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-emerald-200/70 text-xs">
             <div className="flex flex-wrap gap-4">

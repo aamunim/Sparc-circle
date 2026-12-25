@@ -600,6 +600,54 @@ private fun SmartPaperReaderView(
     }
     var lockBannerMessage by remember { mutableStateOf<String?>(null) }
 
+    if (book.chapters.isEmpty()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = p.card,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(18.dp)) {
+                    Text(
+                        text = book.title,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 18.sp,
+                        color = p.text
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = tr(
+                            "এই বইটির মূল তথ্য সংরক্ষিত হয়েছে। শীঘ্রই এর অধ্যায়সমূহ যুক্ত করা হবে।",
+                            "This book's core metadata is saved. Chapters will be added shortly."
+                        ),
+                        fontSize = 13.sp,
+                        color = p.muted
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedButton(onClick = onBackToCatalog) {
+                            Text(tr("← লাইব্রেরিতে ফিরুন", "← Back to Library"))
+                        }
+                        if (state.currentUser.role.isMentorOrAdmin) {
+                            Button(
+                                onClick = onOpenCloudUpload,
+                                colors = ButtonDefaults.buttonColors(containerColor = p.primary)
+                            ) {
+                                Text(tr("+ অধ্যায় ১ যুক্ত করুন", "+ Add Chapter 1"))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+
     var selectedChapterIdx by remember(book.id) { mutableIntStateOf(0) }
     val rawSafeIdx = selectedChapterIdx.coerceIn(0, (book.chapters.size - 1).coerceAtLeast(0))
     val safeIdx = if (!cohortGate.isManagerBypass && book.chapters.getOrNull(rawSafeIdx)?.chapterNo ?: 1 > cohortGate.maxUnlockedChapterNo) {

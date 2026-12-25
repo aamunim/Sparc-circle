@@ -1,7 +1,8 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BookPlus, Edit3, FileQuestion, FileSpreadsheet, Headphones, HelpCircle, Layers, Plus, Trash2 } from "lucide-react";
+import { BookPlus, Edit3, FileQuestion, FileSpreadsheet, HelpCircle, Layers, Plus, Save, Trash2 } from "lucide-react";
+import { buildBookCategoryOptions } from "@/lib/bookCategories";
 import { friendlyError, server } from "@/lib/server";
 import { AI_GENERATOR_PROMPT_BN, parseTemplate, ParsedTemplate, SAMPLE_TEMPLATE_BN } from "@/lib/templateParser";
 import {
@@ -13,7 +14,7 @@ import {
   splitTextIntoParagraphs,
   WordCue,
 } from "@/lib/wordSync";
-import { Btn, Card, Drawer, Empty, ErrorBox, Loading, Pill, SectionTitle, inputCls } from "@/components/ui";
+import { Btn, Card, Drawer, ErrorBox, Loading, Pill, SectionTitle, inputCls } from "@/components/ui";
 import { buildFallbackBookCoverDataUri } from "@/lib/webappData";
 import ExcelBookImporter from "@/components/tabs/ExcelBookImporter";
 import QuizPublishConsoleCard from "@/components/tabs/QuizPublishConsoleCard";
@@ -59,7 +60,7 @@ interface ChapterRow {
   writing_max_words?: number;
 }
 
-type StudioSubView = "catalog" | "excel_importer" | "new_book" | "chapter_editor" | "quiz_importer";
+type StudioSubView = "catalog" | "excel_importer" | "book_and_chapter_studio" | "quiz_importer";
 
 async function readAudioDurationMs(file: File): Promise<number> {
   return new Promise((resolve) => {
@@ -99,12 +100,15 @@ export default function LibraryTab({ me, notify }: TabProps) {
   const [err, setErr] = useState<string | null>(null);
 
   const [subView, setSubView] = useState<StudioSubView>("catalog");
+  const [studioStepMode, setStudioStepMode] = useState<"create_book" | "edit_chapters">("create_book");
   const [selectedBookId, setSelectedBookId] = useState<string>("");
   const [selectedChapterNo, setSelectedChapterNo] = useState<number>(1);
   const [editingBook, setEditingBook] = useState<BookRow | null>(null);
   const [guideOpen, setGuideOpen] = useState<boolean>(false);
+  const [lastSyncedLabel, setLastSyncedLabel] = useState<string>("");
+  const [hasUnsavedDraft, setHasUnsavedDraft] = useState<boolean>(false);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (): Promise<BookRow[]> => {
     setLoading(true);
     setErr(null);
     try {
@@ -131,8 +135,14 @@ export default function LibraryTab({ me, notify }: TabProps) {
       } else {
         setChapters({});
       }
+      const now = new Date();
+      setLastSyncedLabel(
+        now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
+      );
+      return list;
     } catch (e) {
       setErr(friendlyError(e));
+      return [];
     } finally {
       setLoading(false);
     }
@@ -142,10 +152,29 @@ export default function LibraryTab({ me, notify }: TabProps) {
     load();
   }, [load]);
 
+  const handleManualRefresh = async () => {
+    const list = await load();
+    if (hasUnsavedDraft) {
+      notify(
+        `⚠️ সার্ভার থেকে সেভকৃত তালিকা রিলোড হয়েছে (${list.length}টি বই)। লক্ষ করুন: Refresh বাটন লোকাল ফাইল সেভ করে না—ফাইল সংরক্ষণ করতে ফর্মের “💾 সেভ” বাটনে ক্লিক করুন!`,
+        "err"
+      );
+    } else {
+      notify(`✓ সার্ভার ডেটাবেস থেকে সর্বশেষ সেভকৃত ${list.length}টি বই রিলোড হয়েছে।`, "ok");
+    }
+  };
+
+  const openCoreBookCreator = () => {
+    setStudioStepMode("create_book");
+    setSubView("book_and_chapter_studio");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
   const openChapterEditorFor = (bookId: string, chNo: number) => {
     setSelectedBookId(bookId);
     setSelectedChapterNo(chNo);
-    setSubView("chapter_editor");
+    setStudioStepMode("edit_chapters");
+    setSubView("book_and_chapter_studio");
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
@@ -183,35 +212,52 @@ export default function LibraryTab({ me, notify }: TabProps) {
     }
   };
 
+  const existingCategoryList = useMemo(() => books.map((b) => b.category), [books]);
+
   return (
     <div className="space-y-5">
-      <SectionTitle onRefresh={load} loading={loading}>
+      <SectionTitle
+        onRefresh={handleManualRefresh}
+        loading={loading}
+        right={
+          <div className="flex flex-wrap items-center gap-2 text-[11px]">
+            {hasUnsavedDraft && (
+              <Pill tone="amber">🟡 অসংরক্ষিত ড্রাফট আছে — Save বাটনে চাপুন</Pill>
+            )}
+            {lastSyncedLabel && (
+              <Pill tone="emerald">🟢 সার্ভার তালিকা লোডেড: {lastSyncedLabel}</Pill>
+            )}
+          </div>
+        }
+      >
         📚 পূর্ণাঙ্গ বই ও বহু-অধ্যায় (Multi-Chapter) লাইব্রেরি স্টুডিও ({books.length} টি বই)
       </SectionTitle>
 
-      {/* Clear 5-Mode Studio Sub-Navigation */}
+      {/* Clean Unified 4-Tab Studio Sub-Navigation */}
       <div className="bg-white border border-slate-200 rounded-xl p-1.5 flex flex-wrap gap-1.5 shadow-sm">
         <SubNavBtn active={subView === "catalog"} onClick={() => setSubView("catalog")} icon={Layers}>
-          বই ও সব অধ্যায় তালিকা ({books.length})
+          ① বই ও সব অধ্যায় তালিকা ({books.length})
         </SubNavBtn>
         {canEdit && (
           <SubNavBtn active={subView === "excel_importer"} onClick={() => setSubView("excel_importer")} icon={FileSpreadsheet}>
-            📊 মাস্টার এক্সেল (.xlsx) ইম্পোর্ট
-          </SubNavBtn>
-        )}
-        {isAdmin && (
-          <SubNavBtn active={subView === "new_book"} onClick={() => setSubView("new_book")} icon={BookPlus}>
-            + নতুন বই ও একসাথে বহু-অধ্যায় প্রকাশ
+            ② 📊 মাস্টার এক্সেল (.xlsx) ইম্পোর্ট
           </SubNavBtn>
         )}
         {canEdit && (
-          <SubNavBtn active={subView === "chapter_editor"} onClick={() => setSubView("chapter_editor")} icon={Headphones}>
-            অধ্যায় আপলোডার (অধ্যায় ১, ২, ৩...N) ও অডিও সিঙ্ক
+          <SubNavBtn
+            active={subView === "book_and_chapter_studio"}
+            onClick={() => {
+              if (books.length === 0 && isAdmin) setStudioStepMode("create_book");
+              setSubView("book_and_chapter_studio");
+            }}
+            icon={BookPlus}
+          >
+            ③ 📖 নতুন বই ও অধ্যায় স্টুডিও (২-ধাপ)
           </SubNavBtn>
         )}
         {canEdit && (
           <SubNavBtn active={subView === "quiz_importer"} onClick={() => setSubView("quiz_importer")} icon={FileQuestion}>
-            কুইজ মোড, পাবলিশ ও প্রশ্ন ইমপোর্ট
+            ④ ❓ কুইজ মোড, পাবলিশ ও প্রশ্ন ইমপোর্ট
           </SubNavBtn>
         )}
         <button
@@ -219,57 +265,41 @@ export default function LibraryTab({ me, notify }: TabProps) {
           onClick={() => setGuideOpen(true)}
           className="ml-auto inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold bg-amber-50 border border-amber-200 text-amber-950 hover:bg-amber-100 transition cursor-pointer"
         >
-          <HelpCircle className="w-3.5 h-3.5" /> 📘 ৫-ট্যাব স্টুডিও গাইড
+          <HelpCircle className="w-3.5 h-3.5" /> 📘 ৪-ট্যাব স্টুডিও গাইড
         </button>
       </div>
 
       <Drawer
         open={guideOpen}
         onClose={() => setGuideOpen(false)}
-        title="📘 লাইব্রেরি স্টুডিওর ৫টি ট্যাব ও গবেষক ভিউ গাইডলাইন"
+        title="📘 লাইব্রেরি স্টুডিওর ৪টি ট্যাবের পার্থক্য ও ব্যবহারবিধি"
       >
         <div className="space-y-4 text-xs leading-relaxed text-ink">
           <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-950 space-y-1">
-            <p className="font-extrabold text-sm">দ্রুত কাজের নিয়ম (৩ মিনিটে নতুন বই প্রকাশ):</p>
+            <p className="font-extrabold text-sm">কোন ট্যাব কখন ব্যবহার করবেন?</p>
             <p>
-              • একসাথে পুরো বই, সব অধ্যায় ও প্রশ্ন তুলতে <strong>২ নং ট্যাব (মাস্টার এক্সেল ইম্পোর্ট)</strong> ব্যবহার করুন।<br />
-              • আলাদাভাবে কোনো অধ্যায়ের PDF/টেক্সট/অডিও/ফ্ল্যাশ নোট দিতে <strong>৪ নং ট্যাব</strong> এবং প্রশ্নপত্র ও উত্তর লক নিয়ন্ত্রণ করতে <strong>৫ নং ট্যাব</strong> ব্যবহার করুন।
+              • <strong>২ নং ট্যাব (মাস্টার এক্সেল ইম্পোর্ট):</strong> AI প্রম্পট দিয়ে তৈরি ৭-শিটের <code>.xlsx</code> ফাইল দিয়ে এক ক্লিকে পুরো বই, সব অধ্যায় ও ৩০–৩৬টি কুইজ একসাথে বাল্ক আপলোড করার জন্য।<br />
+              • <strong>৩ নং ট্যাব (নতুন বই ও অধ্যায় স্টুডিও — ২-ধাপ):</strong> এক্সেল ছাড়া ম্যানুয়ালি কাজ করার জন্য। <strong>ধাপ ১</strong>-এ শুধু মূল বইয়ের মেটাডেটা ও কভার সেভ করুন (অধ্যায় ছাড়াই), এরপর <strong>ধাপ ২</strong>-এ এক এক করে অধ্যায়ের PDF এবং সরাসরি Markdown (<code>.md</code>) / টেক্সট পেস্ট ও অডিও যোগ করুন।
             </p>
           </div>
 
           <div className="space-y-2.5">
-            <h4 className="font-extrabold text-sm text-ink">১. উপরের ৫টি ট্যাবের মূল কাজ</h4>
             <div className="p-3 rounded-xl border border-line bg-surface-2 space-y-1">
               <p className="font-bold">① বই ও সব অধ্যায় তালিকা</p>
-              <p className="text-muted">সব প্রকাশিত বই ও অধ্যায়ের তালিকা। এখান থেকেই বই এডিট/ডিলিট অথবা নির্দিষ্ট অধ্যায়ের পাশে <em>কনটেন্ট এডিট</em> বা <em>কুইজ যোগ</em> বাটনে যাওয়া যায়।</p>
+              <p className="text-muted">সার্ভারে সংরক্ষিত সব বই ও অধ্যায়ের তালিকা, বইয়ের কভার/তথ্য সম্পাদনা ও নির্দিষ্ট অধ্যায়ে সরাসরি এডিট বা কুইজ যোগ করার শর্টকাট।</p>
             </div>
             <div className="p-3 rounded-xl border border-line bg-surface-2 space-y-1">
               <p className="font-bold">② 📊 মাস্টার এক্সেল (.xlsx) ইম্পোর্ট</p>
-              <p className="text-muted">৭-শিটের SPARC Excel ফাইল ও বইয়ের PDF দিলে এক ক্লিকেই বই, সব অধ্যায় (১..N), ফ্ল্যাশ নোট, অনুশীলনী প্রশ্ন ও রাইটিং টাস্ক প্রকাশ হয়ে যায়।</p>
+              <p className="text-muted">অল-ইন-ওয়ান বাল্ক ইমপোর্ট: <code>.xlsx</code> শিট + কভার ছবি + মূল PDF নির্বাচন করে <strong>“💾 বই সেভ ও প্রকাশ করুন”</strong> বাটনে চাপলেই পুরো বই সেভ হয়ে যাবে।</p>
             </div>
             <div className="p-3 rounded-xl border border-line bg-surface-2 space-y-1">
-              <p className="font-bold">③ + নতুন বই ও একসাথে বহু-অধ্যায় প্রকাশ (শুধু অ্যাডমিন)</p>
-              <p className="text-muted">এক্সেল ছাড়া ম্যানুয়ালি নতুন বইয়ের নাম, লেখক, হার্ডকপি মূল্য, মূল PDF এবং একসাথে একাধিক অধ্যায় তৈরি করার ফর্ম।</p>
+              <p className="font-bold">③ 📖 নতুন বই ও অধ্যায় স্টুডিও (২-ধাপ)</p>
+              <p className="text-muted">পূর্বের আলাদা দুটি ট্যাবকে একীভূত করা হয়েছে: প্রথমে <strong>ধাপ ১</strong>-এ ক্যাটাগরি ড্রপডাউন ও কভারসহ মূল বই সেভ করুন; তারপর <strong>ধাপ ২</strong>-এ যেকোনো অধ্যায়ের PDF আপলোড এবং সরাসরি Markdown (<code>.md</code>)/টেক্সট কপি-পেস্ট ও অডিও সিঙ্ক সেভ করুন।</p>
             </div>
             <div className="p-3 rounded-xl border border-line bg-surface-2 space-y-1">
-              <p className="font-bold">④ 🎧 অধ্যায় আপলোডার (অধ্যায় ১..N) ও অডিও সিঙ্ক</p>
-              <p className="text-muted">নির্দিষ্ট অধ্যায়ের কনটেন্ট মোড (শুধু PDF / শুধু টেক্সট / হাইব্রিড), অধ্যায়ের আলাদা PDF, ঐচ্ছিক MP3 অডিও, ফ্ল্যাশ নোট এবং গবেষণা রাইটিং প্রম্পট সেভ করার জায়গা। (MP3 না দিলেও ফোনের অটো ভয়েস রিডার কাজ করে।)</p>
+              <p className="font-bold">④ ❓ কুইজ মোড, পাবলিশ ও প্রশ্ন ইমপোর্ট</p>
+              <p className="text-muted">অধ্যায়ভিত্তিক কুইজ উত্তর প্রকাশের মোড, গেমিফাইড আর্কেড সুইচ ও একক অধ্যায়ের প্রশ্ন টেমপ্লেট ইমপোর্ট কনসোল।</p>
             </div>
-            <div className="p-3 rounded-xl border border-line bg-surface-2 space-y-1">
-              <p className="font-bold">⑤ ❓ কুইজ মোড, পাবলিশ ও প্রশ্ন ইমপোর্ট</p>
-              <p className="text-muted">কুইজের উত্তর চূড়ান্ত সাবমিটের আগে বা মেন্টর পাবলিশ করার আগে লক রাখা, টাইমার ও শাফল সেট করা, লকড উত্তরপত্র ১ ক্লিকে রিলিজ করা এবং টেমপ্লেট থেকে প্রশ্ন ইমপোর্ট করার কনসোল।</p>
-            </div>
-          </div>
-
-          <div className="space-y-2">
-            <h4 className="font-extrabold text-sm text-ink">২. কোথায় কী আপলোড করলে গবেষক অ্যাপের কোথায় দেখবেন?</h4>
-            <ul className="list-disc pl-4 space-y-1.5 text-muted">
-              <li><strong className="text-ink">বইয়ের নাম, লেখক, মূল্য ও মূল PDF:</strong> গবেষকের <code>Read → Digital Library</code> কার্ডে, <code>Hardcopy</code> অর্ডারে এবং <code>Today</code> ড্যাশবোর্ডে দেখাবে।</li>
-              <li><strong className="text-ink">অধ্যায়ের আলাদা PDF / Read-Along টেক্সট:</strong> গবেষক বই খুলে ওই অধ্যায় সিলেক্ট করলে <code>PDF Viewer</code> বা <code>Read-Along Text</code>-এ পড়বেন (সাধারণ গবেষকের কাছে কোনো এডিট বা টেমপ্লেট আপলোড অপশন থাকবে না)।</li>
-              <li><strong className="text-ink">MP3 অডিও ও ফ্ল্যাশ নোট:</strong> রিডারের নিচের অডিও প্লেয়ারে এবং <code>Key Flash Notes</code> ও <code>Practice Flashcards</code>-এ দেখাবে।</li>
-              <li><strong className="text-ink">রাইটিং টাস্ক প্রম্পট ও শব্দসীমা:</strong> গবেষকের <code>Me → Research Studio</code>-তে অ্যাসাইনমেন্ট হিসেবে যাবে; জমা দিলে অ্যাডমিন প্যানেলের <code>মেন্টর মূল্যায়ন কিউ</code>-তে আসবে।</li>
-              <li><strong className="text-ink">কুইজ প্রশ্ন ও উত্তরপত্র লক:</strong> গবেষকের <code>Practice → Reading Practice</code>-এ প্রতিটি প্রশ্ন আলাদাভাবে সাবমিট করা যাবে এবং চূড়ান্ত জমা/পাবলিশের আগে সঠিক উত্তর সম্পূর্ণ গোপন থাকবে।</li>
-            </ul>
           </div>
         </div>
       </Drawer>
@@ -277,13 +307,15 @@ export default function LibraryTab({ me, notify }: TabProps) {
       <ErrorBox message={err} />
 
       {/* =====================================================================
-          SUB-VIEW 0: 7-SHEET MASTER EXCEL (.XLSX) BOOK IMPORTER
+          TAB 2: 7-SHEET MASTER EXCEL (.XLSX) BULK BOOK IMPORTER
       ===================================================================== */}
       {subView === "excel_importer" && canEdit && (
         <ExcelBookImporter
           existingBooks={books}
           notify={notify}
+          onUnsavedChange={setHasUnsavedDraft}
           onImported={(bookId) => {
+            setHasUnsavedDraft(false);
             load().then(() => {
               if (bookId) setSelectedBookId(bookId);
               setSubView("catalog");
@@ -293,56 +325,109 @@ export default function LibraryTab({ me, notify }: TabProps) {
       )}
 
       {/* =====================================================================
-          SUB-VIEW 1: NEW BOOK + MULTI-CHAPTER PUBLISHER
+          TAB 3 (UNIFIED): TWO-STEP CORE BOOK CREATOR + CHAPTER 1..N STUDIO
       ===================================================================== */}
-      {subView === "new_book" && isAdmin && (
-        <MultiChapterBookPublisher
-          notify={notify}
-          onPublished={(newBookId) => {
-            load().then(() => {
-              if (newBookId) setSelectedBookId(newBookId);
-              setSubView("catalog");
-            });
-          }}
-        />
-      )}
-
-      {/* =====================================================================
-          SUB-VIEW 2: UNIFIED CHAPTER 1..N UPLOADER & READ-ALONG STUDIO
-      ===================================================================== */}
-      {subView === "chapter_editor" && canEdit && (
-        books.length === 0 ? (
-          <Card className="text-center py-8 space-y-3">
-            <p className="text-sm text-slate-600">অধ্যায় যোগ করার আগে প্রথমে অন্তত একটি বই তৈরি করুন।</p>
-            {isAdmin && (
-              <Btn onClick={() => setSubView("new_book")}>+ প্রথম বইটি তৈরি করুন</Btn>
-            )}
+      {subView === "book_and_chapter_studio" && canEdit && (
+        <div className="space-y-5">
+          {/* Step Switcher Header */}
+          <Card className="bg-emerald-50/70 border-emerald-200 p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-0.5">
+                <p className="text-xs font-extrabold text-[#0F5132]">
+                  📖 ২-ধাপ ম্যানুয়াল বই ও অধ্যায় স্টুডিও (একীভূত ওয়ার্কফ্লো)
+                </p>
+                <p className="text-[11px] text-slate-600">
+                  <strong>ধাপ ১:</strong> প্রথমে অধ্যায় ছাড়াই মূল বইয়ের মেটাডেটা সেভ করুন → <strong>ধাপ ২:</strong> এরপর যেকোনো অধ্যায়ে PDF আপলোড ও সরাসরি Markdown (.md)/টেক্সট কপি-পেস্ট করুন।
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2 text-xs">
+                {isAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => setStudioStepMode("create_book")}
+                    className={`px-3.5 py-2 rounded-xl font-bold border transition cursor-pointer ${
+                      studioStepMode === "create_book"
+                        ? "bg-[#0F5132] text-white border-[#0F5132] shadow-xs"
+                        : "bg-white text-slate-800 border-slate-300 hover:bg-emerald-50"
+                    }`}
+                  >
+                    ➕ ধাপ ১: নতুন মূল বই তৈরি ও সেভ
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setStudioStepMode("edit_chapters")}
+                  className={`px-3.5 py-2 rounded-xl font-bold border transition cursor-pointer ${
+                    studioStepMode === "edit_chapters"
+                      ? "bg-[#0F5132] text-white border-[#0F5132] shadow-xs"
+                      : "bg-white text-slate-800 border-slate-300 hover:bg-emerald-50"
+                  }`}
+                >
+                  📑 ধাপ ২: অধ্যায় আপলোডার (PDF + .md টেক্সট + অডিও)
+                </button>
+              </div>
+            </div>
           </Card>
-        ) : (
-          <MultiChapterStudio
-            books={books}
-            chaptersByBook={chapters}
-            selectedBookId={selectedBookId}
-            selectedChapterNo={selectedChapterNo}
-            onSelectBook={(id) => {
-              setSelectedBookId(id);
-              setSelectedChapterNo(1);
-            }}
-            onSelectChapterNo={setSelectedChapterNo}
-            notify={notify}
-            onSaved={load}
-          />
-        )
+
+          {studioStepMode === "create_book" && isAdmin && (
+            <CoreBookCreatorCard
+              existingCategories={existingCategoryList}
+              notify={notify}
+              onUnsavedChange={setHasUnsavedDraft}
+              onBookCreated={(newBookId) => {
+                setHasUnsavedDraft(false);
+                load().then(() => {
+                  if (newBookId) {
+                    setSelectedBookId(newBookId);
+                    setSelectedChapterNo(1);
+                  }
+                  setStudioStepMode("edit_chapters");
+                });
+              }}
+            />
+          )}
+
+          {(studioStepMode === "edit_chapters" || !isAdmin) && (
+            books.length === 0 ? (
+              <Card className="text-center py-8 space-y-3">
+                <p className="text-sm text-slate-600">অধ্যায় যোগ করার আগে প্রথমে ধাপ ১ থেকে মূল বইটি সেভ করুন।</p>
+                {isAdmin && (
+                  <Btn onClick={() => setStudioStepMode("create_book")}>
+                    + ধাপ ১: প্রথম মূল বইটি সেভ করুন
+                  </Btn>
+                )}
+              </Card>
+            ) : (
+              <MultiChapterStudio
+                books={books}
+                chaptersByBook={chapters}
+                selectedBookId={selectedBookId}
+                selectedChapterNo={selectedChapterNo}
+                onSelectBook={(id) => {
+                  setSelectedBookId(id);
+                  setSelectedChapterNo(1);
+                }}
+                onSelectChapterNo={setSelectedChapterNo}
+                onUnsavedChange={setHasUnsavedDraft}
+                notify={notify}
+                onSaved={() => {
+                  setHasUnsavedDraft(false);
+                  load();
+                }}
+              />
+            )
+          )}
+        </div>
       )}
 
       {/* =====================================================================
-          SUB-VIEW 3: CHAPTER QUIZ MODE, PUBLISH CONSOLE & TEMPLATE IMPORTER
+          TAB 4: CHAPTER QUIZ MODE, PUBLISH CONSOLE & TEMPLATE IMPORTER
       ===================================================================== */}
       {subView === "quiz_importer" && canEdit && (
         books.length === 0 ? (
           <Card className="text-center py-8 space-y-3">
-            <p className="text-sm text-slate-600">প্রশ্নপত্র ইমপোর্ট করার আগে প্রথমে একটি বই প্রকাশ করুন।</p>
-            {isAdmin && <Btn onClick={() => setSubView("new_book")}>+ নতুন বই তৈরি করুন</Btn>}
+            <p className="text-sm text-slate-600">প্রশ্নপত্র ইমপোর্ট করার আগে প্রথমে একটি বই সেভ করুন।</p>
+            {isAdmin && <Btn onClick={openCoreBookCreator}>+ নতুন মূল বই সেভ করুন</Btn>}
           </Card>
         ) : (
           <div className="space-y-4">
@@ -360,20 +445,38 @@ export default function LibraryTab({ me, notify }: TabProps) {
       )}
 
       {/* =====================================================================
-          SUB-VIEW 4: CATALOG OF ALL BOOKS & CHAPTERS WITH +ADD / EDIT / DELETE
+          TAB 1: CATALOG OF ALL BOOKS & CHAPTERS WITH +ADD / EDIT / DELETE
       ===================================================================== */}
       {subView === "catalog" && (
         <>
+          {canEdit && books.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-emerald-50/60 border border-emerald-200 rounded-xl px-4 py-2.5 text-xs">
+              <span className="font-semibold text-slate-700">
+                নতুন বই যোগ করতে চান? ধাপ ১-এ শুধু মূল বই সেভ করে পরে অধ্যায় যোগ করুন, অথবা মাস্টার Excel ব্যবহার করুন:
+              </span>
+              <div className="flex flex-wrap gap-2">
+                {isAdmin && (
+                  <Btn onClick={openCoreBookCreator}>
+                    <BookPlus className="w-3.5 h-3.5 mr-1" /> + নতুন মূল বই সেভ করুন (ধাপ ১)
+                  </Btn>
+                )}
+                <Btn variant="ghost" onClick={() => setSubView("excel_importer")}>
+                  <FileSpreadsheet className="w-3.5 h-3.5 mr-1" /> 📊 মাস্টার Excel ইম্পোর্ট
+                </Btn>
+              </div>
+            </div>
+          )}
+
           {loading && books.length === 0 && <Loading />}
           {!loading && books.length === 0 && (
             <Card className="text-center py-10 space-y-3">
               <p className="text-sm font-semibold text-slate-700">লাইব্রেরিতে এখনো কোনো বই যোগ করা হয়নি।</p>
               <p className="text-xs text-slate-500">
-                একসাথে ১ম, ২য়, ৩য়... যেকোনো সংখ্যক অধ্যায়সহ নতুন বই যোগ করতে নিচের বাটনে ক্লিক করুন:
+                প্রথমে মূল বইয়ের তথ্য সেভ করুন, এরপর ধাপে ধাপে অধ্যায় যুক্ত করুন:
               </p>
               {isAdmin && (
-                <Btn onClick={() => setSubView("new_book")} className="px-5 py-2.5 text-sm">
-                  + প্রথম বই ও অধ্যায়সমূহ আপলোড করুন
+                <Btn onClick={openCoreBookCreator} className="px-5 py-2.5 text-sm">
+                  + প্রথম মূল বইটি তৈরি ও সেভ করুন
                 </Btn>
               )}
             </Card>
@@ -402,7 +505,9 @@ export default function LibraryTab({ me, notify }: TabProps) {
                         <div className="flex flex-wrap items-center gap-2">
                           <h3 className="font-bold text-base text-slate-900">{b.title}</h3>
                           {b.is_first_chapter_free && <Pill tone="green">১ম অধ্যায় ফ্রি</Pill>}
-                          <Pill tone="blue">মোট {bookChs.length || b.total_chapters} টি অধ্যায়</Pill>
+                          <Pill tone={bookChs.length === 0 ? "amber" : "blue"}>
+                            {bookChs.length === 0 ? "০ টি অধ্যায় (অধ্যায় যোগ করুন)" : `মোট ${bookChs.length} টি অধ্যায়`}
+                          </Pill>
                           <Pill tone="amber">২য়+ ব্যাচ ফি: ৳{Number(b.batch_fee_bdt ?? 250).toFixed(0)}</Pill>
                         </div>
                         <p className="text-xs text-slate-600 mt-0.5">
@@ -445,6 +550,18 @@ export default function LibraryTab({ me, notify }: TabProps) {
 
                   {/* Chapter List inside Book Card */}
                   <div className="space-y-1.5 pt-1">
+                    {bookChs.length === 0 && canEdit && (
+                      <div className="bg-amber-50/70 border border-dashed border-amber-300 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950">
+                        <span>📌 মূল বইটি সেভ হয়েছে। এখন ধাপ ২ থেকে অধ্যায় ১, ২, ৩... (PDF বা সরাসরি .md টেক্সট) যোগ করুন।</span>
+                        <button
+                          type="button"
+                          onClick={() => openChapterEditorFor(b.id, 1)}
+                          className="px-3 py-1 rounded-lg bg-[#0F5132] text-white font-bold cursor-pointer"
+                        >
+                          + অধ্যায় ১ আপলোড / পেস্ট করুন
+                        </button>
+                      </div>
+                    )}
                     {bookChs.map((ch) => {
                       const mode = ch.content_mode ?? "pdf";
                       const wordCount = (ch.full_text_content ?? "").trim().split(/\s+/).filter(Boolean).length;
@@ -520,6 +637,7 @@ export default function LibraryTab({ me, notify }: TabProps) {
       {editingBook && (
         <EditBookModal
           book={editingBook}
+          existingCategories={existingCategoryList}
           notify={notify}
           onClose={() => setEditingBook(null)}
           onSaved={() => {
@@ -558,71 +676,71 @@ function SubNavBtn({
 }
 
 /* ============================================================================
-   1. MULTI-CHAPTER NEW BOOK PUBLISHER (Add Ch 1, 2, 3... all at once or later!)
+   1. STEP 1 — STANDALONE CORE BOOK METADATA CREATOR (Save Core Book First!)
 ============================================================================ */
-interface DraftChapterInput {
-  chapterNo: number;
-  title: string;
-  type: "standard" | "long";
-  contentMode: ChapterContentMode;
-  text: string;
-  pages: number;
-  chapterPdfFile: File | null;
-  audioFile: File | null;
-  writingPrompt: string;
-}
-
-function createDraftChapter(no: number): DraftChapterInput {
-  return {
-    chapterNo: no,
-    title: no === 1 ? "অধ্যায় ১: সূচনা ও মূল ধারণা" : `অধ্যায় ${no}`,
-    type: "standard",
-    contentMode: "text",
-    text: "",
-    pages: 12,
-    chapterPdfFile: null,
-    audioFile: null,
-    writingPrompt: "এই অধ্যায়ের আলোকে ৫০০–৭০০ শব্দে আপনার বিশ্লেষণমূলক গবেষণা অনুচ্ছেদ লিখুন।",
-  };
-}
-
-function MultiChapterBookPublisher({
+function CoreBookCreatorCard({
+  existingCategories,
   notify,
-  onPublished,
+  onUnsavedChange,
+  onBookCreated,
 }: {
+  existingCategories: string[];
   notify: TabProps["notify"];
-  onPublished: (newBookId?: string) => void;
+  onUnsavedChange?: (hasUnsaved: boolean) => void;
+  onBookCreated: (newBookId?: string) => void;
 }) {
+  const categoryOptions = useMemo(
+    () => buildBookCategoryOptions(existingCategories),
+    [existingCategories]
+  );
+
   const [title, setTitle] = useState("");
   const [author, setAuthor] = useState("");
-  const [category, setCategory] = useState("Research & Pedagogy");
+  const [category, setCategory] = useState(categoryOptions[0] ?? "Research & Pedagogy");
   const [price, setPrice] = useState(0);
+  const [batchFee, setBatchFee] = useState(250);
+  const [expectedChapters, setExpectedChapters] = useState(8);
   const [firstChapterFree, setFirstChapterFree] = useState(true);
   const [minMembers, setMinMembers] = useState(10);
   const [attribution, setAttribution] = useState("");
   const [permitted, setPermitted] = useState(true);
+  const [createDefaultCircle, setCreateDefaultCircle] = useState(true);
   const [masterPdfFile, setMasterPdfFile] = useState<File | null>(null);
+  const [masterPdfUrlInput, setMasterPdfUrlInput] = useState("");
   const [coverFile, setCoverFile] = useState<File | null>(null);
-  const [draftChapters, setDraftChapters] = useState<DraftChapterInput[]>([createDraftChapter(1)]);
+  const [coverUrlInput, setCoverUrlInput] = useState("");
+  const [coverPreviewUrl, setCoverPreviewUrl] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [progressMsg, setProgressMsg] = useState<string | null>(null);
 
-  const updateDraft = (idx: number, patch: Partial<DraftChapterInput>) => {
-    setDraftChapters((prev) => prev.map((c, i) => (i === idx ? { ...c, ...patch } : c)));
+  const selectableCategories = useMemo(
+    () => buildBookCategoryOptions(existingCategories, category),
+    [existingCategories, category]
+  );
+
+  const hasUnsavedInputs = Boolean(
+    title.trim() ||
+      author.trim() ||
+      coverFile ||
+      coverUrlInput.trim() ||
+      masterPdfFile ||
+      masterPdfUrlInput.trim()
+  );
+
+  useEffect(() => {
+    onUnsavedChange?.(hasUnsavedInputs);
+    return () => {
+      onUnsavedChange?.(false);
+    };
+  }, [hasUnsavedInputs, onUnsavedChange]);
+
+  const handleCoverSelect = (f: File | null) => {
+    setCoverFile(f);
+    if (coverPreviewUrl) URL.revokeObjectURL(coverPreviewUrl);
+    setCoverPreviewUrl(f ? URL.createObjectURL(f) : null);
   };
 
-  const addAnotherChapter = () => {
-    setDraftChapters((prev) => [...prev, createDraftChapter(prev.length + 1)]);
-  };
-
-  const removeDraftChapter = (idx: number) => {
-    if (draftChapters.length <= 1) return;
-    setDraftChapters((prev) =>
-      prev.filter((_, i) => i !== idx).map((c, newIdx) => ({ ...c, chapterNo: newIdx + 1 }))
-    );
-  };
-
-  const publishAll = async (e: React.FormEvent) => {
+  const saveCoreBook = async (e: React.FormEvent) => {
     e.preventDefault();
     const effectiveTitle =
       title.trim() ||
@@ -636,150 +754,101 @@ function MultiChapterBookPublisher({
       return;
     }
 
-    const ch1 = draftChapters[0];
-    const ch1Words = ch1.text.trim().split(/\s+/).filter(Boolean).length;
-    const hasAnyPdf = Boolean(masterPdfFile || ch1.chapterPdfFile);
-    const effectiveCh1Mode: ChapterContentMode =
-      ch1Words < 5 && hasAnyPdf ? "pdf" : ch1.contentMode;
-
-    if ((effectiveCh1Mode === "text" || effectiveCh1Mode === "hybrid") && ch1Words < 5 && !hasAnyPdf) {
-      notify("সম্পূর্ণ বইয়ের PDF নির্বাচন করুন অথবা অধ্যায় ১-এর টেক্সট দিন।", "err");
-      return;
-    }
-
     setBusy(true);
     try {
       const sb = server();
-      let masterPdfUrl = "";
+      let finalMasterPdfUrl = masterPdfUrlInput.trim();
       if (masterPdfFile) {
         setProgressMsg("মূল বইয়ের PDF আপলোড হচ্ছে…");
-        masterPdfUrl = await uploadStorageFile("sparc-books", "pdfs", masterPdfFile);
+        finalMasterPdfUrl = await uploadStorageFile("sparc-books", "pdfs", masterPdfFile);
       }
-      let uploadedCoverUrl: string | null = null;
+
+      let finalCoverUrl = coverUrlInput.trim();
       if (coverFile) {
         setProgressMsg("বইয়ের কভার ছবি আপলোড হচ্ছে…");
-        uploadedCoverUrl = await uploadStorageFile("sparc-books", "covers", coverFile);
+        finalCoverUrl = await uploadStorageFile("sparc-books", "covers", coverFile);
       }
 
-      // Upload Ch 1 files
-      let ch1PdfUrl = "";
-      if (ch1.chapterPdfFile) {
-        setProgressMsg("অধ্যায় ১-এর PDF আপলোড হচ্ছে…");
-        ch1PdfUrl = await uploadStorageFile("sparc-books", "chapter_pdfs", ch1.chapterPdfFile);
-      }
-      let ch1AudioUrl = "";
-      let ch1DurMs = Math.max(ch1Words * 420, 30_000);
-      if (ch1.audioFile) {
-        setProgressMsg("অধ্যায় ১-এর অডিও আপলোড হচ্ছে…");
-        ch1DurMs = await readAudioDurationMs(ch1.audioFile);
-        ch1AudioUrl = await uploadStorageFile("sparc-audio", "summaries", ch1.audioFile);
-      }
-      const ch1Cues =
-        ch1.text.trim().length > 0 ? buildWordTimestampsFromParagraphAnchors(ch1.text, {}, ch1DurMs) : [];
+      const effectiveAuthor = author.trim() || "SPARC Academic Press";
+      const effectiveCategory = category.trim() || "Research & Pedagogy";
 
-      setProgressMsg("বই ও অধ্যায় ১ সার্ভারে সেভ হচ্ছে…");
-      const { data: pubRes, error: pubErr } = await sb.rpc("publish_book_with_text_or_pdf_rpc", {
-        p_title: effectiveTitle,
-        p_author: author.trim() || "SPARC Academic Press",
-        p_category: category.trim() || "Research & Pedagogy",
-        p_price_bdt: price,
-        p_chapter_title: ch1.title.trim() || "অধ্যায় ১",
-        p_total_pages: ch1Words > 0 ? Math.max(Math.ceil(ch1Words / 250), 1) : ch1.pages,
-        p_content_mode: effectiveCh1Mode,
-        p_full_text_content: ch1.text.trim(),
-        p_word_timestamps: ch1Cues,
-        p_pdf_url: masterPdfUrl || ch1PdfUrl,
-        p_audio_url: ch1AudioUrl || null,
-        p_audio_duration_seconds: Math.max(Math.round(ch1DurMs / 1000), 10),
-        p_source_attribution: attribution.trim(),
-        p_permission_declared: permitted,
+      setProgressMsg("মূল বইয়ের তথ্য সার্ভারে সংরক্ষণ করা হচ্ছে…");
+      const payload = {
+        book: {
+          title: effectiveTitle,
+          subtitle: "SPARC Study Circle Edition",
+          author: effectiveAuthor,
+          category: effectiveCategory,
+          total_chapters: Math.max(1, Number(expectedChapters) || 1),
+          pdf_url: finalMasterPdfUrl,
+          cover_url: finalCoverUrl,
+          batch_fee_bdt: Math.max(0, Number(batchFee) || 0),
+          is_free_batch_eligible: true,
+          is_first_chapter_free: firstChapterFree,
+          min_members_to_start: Math.max(2, Number(minMembers) || 10),
+          max_members_limit: 25,
+          circle_access: "open",
+          promo_badge_bn: "🔥 নতুন ব্যাচে ভর্তি চলছে",
+          promo_badge_en: "🔥 New Batch Enrolling",
+          promo_headline_bn: `“${effectiveTitle}” বইয়ের অধ্যায়ভিত্তিক অনুশীলনী, কুইজ ও লাইভ স্টাডি ব্যাচে যুক্ত হোন।`,
+          promo_headline_en: `Join the guided chapter-by-chapter study batch for "${effectiveTitle}".`,
+          quiz_mode: "instant_per_question",
+          arcade_enabled: true,
+          rules_config: {
+            progress_mode: "collective",
+            rules_source: "sparc_default",
+            pass_mark_percent: 60,
+            red_flag_percent: 50,
+            reattempt_wait_hours: 48,
+            group_threshold_percent: 80,
+            max_session_interval_days: 10,
+            poke_sender_limit_daily: 10,
+            quiet_hours: "22:00 - 07:00",
+            quiz_mode: "instant_per_question",
+            arcade_enabled: true,
+          },
+        },
+        chapters: [],
+      };
+
+      const { data, error: saveErr } = await sb.rpc("import_master_book_workbook_rpc", {
+        p_payload: payload,
+        p_target_book_id: null,
+        p_create_default_circle: createDefaultCircle,
+        p_replace_questions: false,
       });
-      if (pubErr) throw pubErr;
+      if (saveErr) throw saveErr;
 
-      const bookId = (pubRes as { book_id?: string })?.book_id;
+      const bookId = (data as { book_id?: string } | null)?.book_id;
       if (!bookId) throw new Error("বইয়ের আইডি পাওয়া যায়নি।");
 
+      // Persist hardcopy price, min members & source attribution cleanly
       await sb.rpc("update_book_metadata_admin_rpc", {
         p_book_id: bookId,
         p_title: effectiveTitle,
-        p_author: author.trim() || "SPARC Academic Press",
-        p_category: category.trim() || "Research & Pedagogy",
-        p_price_bdt: price,
+        p_author: effectiveAuthor,
+        p_category: effectiveCategory,
+        p_price_bdt: Math.max(0, Number(price) || 0),
         p_is_first_chapter_free: firstChapterFree,
-        p_min_members: minMembers,
-        p_pdf_url: masterPdfUrl || ch1PdfUrl || null,
+        p_min_members: Math.max(2, Number(minMembers) || 10),
+        p_pdf_url: finalMasterPdfUrl || null,
         p_source_attribution: attribution.trim(),
       });
 
-      if (uploadedCoverUrl) {
-        await sb.rpc("update_book_cover_and_promo_rpc", {
-          p_book_id: bookId,
-          p_cover_url: uploadedCoverUrl,
-          p_batch_fee_bdt: 250,
-          p_is_free_batch_eligible: true,
-          p_promo_badge_bn: "🔥 নতুন ব্যাচে ভর্তি চলছে",
-          p_promo_badge_en: "🔥 New Batch Enrolling",
-          p_promo_headline_bn: `“${effectiveTitle}” বইয়ের স্টাডি সার্কেল ব্যাচে যুক্ত হোন।`,
-          p_promo_headline_en: null,
-        });
-      }
+      setTitle("");
+      setAuthor("");
+      setCoverFile(null);
+      setMasterPdfFile(null);
+      setCoverUrlInput("");
+      setMasterPdfUrlInput("");
+      if (coverPreviewUrl) URL.revokeObjectURL(coverPreviewUrl);
+      setCoverPreviewUrl(null);
+      onUnsavedChange?.(false);
 
-      if (ch1PdfUrl || ch1.type === "long" || ch1.writingPrompt.trim()) {
-        await sb.rpc("upsert_full_chapter_admin_rpc", {
-          p_book_id: bookId,
-          p_chapter_no: 1,
-          p_title: ch1.title.trim() || "অধ্যায় ১",
-          p_type: ch1.type,
-          p_content_mode: effectiveCh1Mode,
-          p_full_text_content: ch1.text.trim(),
-          p_chapter_pdf_url: ch1PdfUrl,
-          p_total_pages: ch1Words > 0 ? Math.max(Math.ceil(ch1Words / 250), 1) : ch1.pages,
-          p_audio_url: ch1AudioUrl || null,
-          p_audio_duration_seconds: Math.max(Math.round(ch1DurMs / 1000), 10),
-          p_word_timestamps: ch1Cues,
-          p_writing_prompt: ch1.writingPrompt.trim(),
-        });
-      }
-
-      // Publish Chapters 2 .. N sequentially!
-      for (let i = 1; i < draftChapters.length; i++) {
-        const ch = draftChapters[i];
-        setProgressMsg(`অধ্যায় ${ch.chapterNo} আপলোড হচ্ছে (${i + 1}/${draftChapters.length})…`);
-        const wCount = ch.text.trim().split(/\s+/).filter(Boolean).length;
-        let cPdfUrl = "";
-        if (ch.chapterPdfFile) {
-          cPdfUrl = await uploadStorageFile("sparc-books", "chapter_pdfs", ch.chapterPdfFile);
-        }
-        let cAudioUrl = "";
-        let cDurMs = Math.max(wCount * 420, 30_000);
-        if (ch.audioFile) {
-          cDurMs = await readAudioDurationMs(ch.audioFile);
-          cAudioUrl = await uploadStorageFile("sparc-audio", "summaries", ch.audioFile);
-        }
-        const cCues =
-          ch.text.trim().length > 0 ? buildWordTimestampsFromParagraphAnchors(ch.text, {}, cDurMs) : [];
-        const effMode: ChapterContentMode =
-          wCount < 5 && (masterPdfUrl || cPdfUrl) ? "pdf" : ch.contentMode;
-
-        const { error: chErr } = await sb.rpc("upsert_full_chapter_admin_rpc", {
-          p_book_id: bookId,
-          p_chapter_no: ch.chapterNo,
-          p_title: ch.title.trim() || `অধ্যায় ${ch.chapterNo}`,
-          p_type: ch.type,
-          p_content_mode: effMode,
-          p_full_text_content: ch.text.trim(),
-          p_chapter_pdf_url: cPdfUrl,
-          p_total_pages: wCount > 0 ? Math.max(Math.ceil(wCount / 250), 1) : ch.pages,
-          p_audio_url: cAudioUrl || null,
-          p_audio_duration_seconds: Math.max(Math.round(cDurMs / 1000), 10),
-          p_word_timestamps: cCues,
-          p_writing_prompt: ch.writingPrompt.trim(),
-        });
-        if (chErr) throw chErr;
-      }
-
-      notify(`✓ "${effectiveTitle}" বইটি মোট ${draftChapters.length} টি অধ্যায়সহ সফলভাবে সেভ ও প্রকাশিত হয়েছে!`);
-      onPublished(bookId);
+      notify(
+        `✓ "${effectiveTitle}" মূল বইটি সফলভাবে সেভ হয়েছে! এখন ধাপ ২ থেকে অধ্যায় ১, ২, ৩... (PDF অথবা সরাসরি .md টেক্সট) যোগ করুন।`
+      );
+      onBookCreated(bookId);
     } catch (er) {
       notify(friendlyError(er), "err");
     } finally {
@@ -788,61 +857,152 @@ function MultiChapterBookPublisher({
     }
   };
 
+  const activeCoverPreview = coverPreviewUrl || coverUrlInput.trim() || null;
+
   return (
-    <Card>
-      <form onSubmit={publishAll} className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+    <Card className="border-2 border-emerald-700/30">
+      <form onSubmit={saveCoreBook} className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 pb-2 border-b border-slate-200">
           <div>
             <h3 className="text-base font-bold text-[#0F5132]">
-              ☁️ নতুন বই ও বহু-অধ্যায় প্রকাশ ফর্ম (অধ্যায় ১, ২, ৩... একসাথে বা ধাপে ধাপে)
+              ➕ ধাপ ১: নতুন মূল বইয়ের মেটাডেটা ও কভার সেভ করুন (অধ্যায় ছাড়াই সেভ হবে)
             </h3>
             <p className="text-xs text-slate-600">
-              নিচে বইয়ের মূল তথ্য ও PDF/কভার ছবি দিয়ে ডান পাশের বা নিচের <strong>“💾 বই সেভ ও প্রকাশ করুন”</strong> বাটনে ক্লিক করুন।
+              এখানে কোনো অধ্যায় আপলোড করা বাধ্যতামূলক নয়। আগে মূল বইটি সেভ করুন, এরপর স্বয়ংক্রিয়ভাবে <strong>ধাপ ২ (অধ্যায় আপলোডার)</strong> খুলে যাবে।
             </p>
           </div>
           <Btn type="submit" busy={busy} className="px-5 py-2.5 text-sm font-extrabold shadow">
-            💾 বই সেভ ও প্রকাশ করুন
+            <Save className="w-4 h-4" /> 💾 মূল বই সেভ করুন (ধাপ ১)
           </Btn>
         </div>
 
-        {/* Book-Level Info */}
+        {hasUnsavedInputs && (
+          <div className="rounded-xl bg-amber-50 border border-amber-300 px-3.5 py-2 text-xs text-amber-950 font-semibold flex flex-wrap items-center justify-between gap-2">
+            <span>🟡 অসংরক্ষিত বইয়ের তথ্য প্রস্তুত আছে — সেভ করতে “💾 মূল বই সেভ করুন (ধাপ ১)” বাটনে ক্লিক করুন।</span>
+          </div>
+        )}
+
         <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
-          <div className="text-xs font-bold text-slate-800 uppercase">১. বইয়ের মূল তথ্য</div>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div className="text-xs font-bold text-slate-800 uppercase">১. বইয়ের মূল তথ্য (Core Book Metadata)</div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             <div className="md:col-span-2">
               <label className="text-xs font-semibold">বই / প্রবন্ধের শিরোনাম *</label>
-              <input value={title} onChange={(e) => setTitle(e.target.value)} required placeholder="যেমন: Doctoral Proposal Writing" className={inputCls} />
+              <input
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                required
+                placeholder="যেমন: Doctoral Proposal Writing"
+                className={`${inputCls} bg-white`}
+              />
+            </div>
+            <div>
+              <label className="text-xs font-semibold">ক্যাটাগরি (ড্রপডাউন থেকে নির্বাচন করুন) *</label>
+              <select
+                value={category}
+                onChange={(e) => setCategory(e.target.value)}
+                className={`${inputCls} bg-white font-semibold`}
+              >
+                {selectableCategories.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </select>
             </div>
             <div>
               <label className="text-xs font-semibold">লেখকের নাম</label>
-              <input value={author} onChange={(e) => setAuthor(e.target.value)} placeholder="যেমন: Peter Samuels" className={inputCls} />
+              <input
+                value={author}
+                onChange={(e) => setAuthor(e.target.value)}
+                placeholder="যেমন: Peter Samuels"
+                className={`${inputCls} bg-white`}
+              />
             </div>
             <div>
-              <label className="text-xs font-semibold">ক্যাটাগরি</label>
-              <input value={category} onChange={(e) => setCategory(e.target.value)} className={inputCls} />
+              <label className="text-xs font-semibold">আনুমানিক মোট অধ্যায় সংখ্যা</label>
+              <input
+                type="number"
+                min={1}
+                max={40}
+                value={expectedChapters}
+                onChange={(e) => setExpectedChapters(Math.max(1, Number(e.target.value) || 1))}
+                className={`${inputCls} bg-white`}
+              />
+            </div>
+            <div>
+              <label className="text-xs font-semibold">২য়+ বইয়ের ব্যাচ ফি (৳, ১ম বই ফ্রি)</label>
+              <input
+                type="number"
+                min={0}
+                value={batchFee}
+                onChange={(e) => setBatchFee(Math.max(0, Number(e.target.value) || 0))}
+                className={`${inputCls} bg-white`}
+              />
             </div>
             <div>
               <label className="text-xs font-semibold">প্রিন্টেড হার্ডকপি মূল্য (৳, ফ্রি হলে ০)</label>
-              <input type="number" min={0} value={price} onChange={(e) => setPrice(Number(e.target.value) || 0)} className={inputCls} />
+              <input
+                type="number"
+                min={0}
+                value={price}
+                onChange={(e) => setPrice(Math.max(0, Number(e.target.value) || 0))}
+                className={`${inputCls} bg-white`}
+              />
             </div>
             <div>
               <label className="text-xs font-semibold">সার্কেলের ন্যূনতম সদস্যসংখ্যা</label>
-              <input type="number" min={2} value={minMembers} onChange={(e) => setMinMembers(Math.max(2, Number(e.target.value) || 10))} className={inputCls} />
+              <input
+                type="number"
+                min={2}
+                value={minMembers}
+                onChange={(e) => setMinMembers(Math.max(2, Number(e.target.value) || 10))}
+                className={`${inputCls} bg-white`}
+              />
             </div>
             <div>
-              <label className="block border border-dashed border-emerald-700 bg-white rounded-lg p-2.5 text-xs cursor-pointer">
-                <span className="font-semibold text-[#0F5132]">🖼️ বইয়ের কভার ছবি (ঐচ্ছিক থাম্বনেইল):</span>
-                <input
-                  type="file"
-                  accept="image/*"
-                  onChange={(e) => setCoverFile(e.target.files?.[0] ?? null)}
-                  className="mt-1 block w-full text-xs"
-                />
-              </label>
+              <label className="text-xs font-semibold">সূত্র / লাইসেন্স / অনুমতি নোট (ঐচ্ছিক)</label>
+              <input
+                value={attribution}
+                onChange={(e) => setAttribution(e.target.value)}
+                placeholder="যেমন: Open Access / Author Permission"
+                className={`${inputCls} bg-white`}
+              />
             </div>
-            <div>
-              <label className="block border border-dashed border-emerald-700 bg-white rounded-lg p-2.5 text-xs cursor-pointer">
-                <span className="font-semibold text-[#0F5132]">📄 সম্পূর্ণ বইয়ের একক PDF ফাইল (ঐচ্ছিক):</span>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+            <div className="border border-dashed border-emerald-700 bg-white rounded-xl p-3 text-xs space-y-2">
+              <div className="flex items-start gap-3">
+                {activeCoverPreview && (
+                  <img
+                    src={activeCoverPreview}
+                    alt="Cover preview"
+                    className="w-12 h-16 rounded-lg object-cover border border-slate-200 shrink-0"
+                  />
+                )}
+                <div className="flex-1 space-y-1.5">
+                  <label className="block font-semibold text-[#0F5132] cursor-pointer">
+                    🖼️ বইয়ের কভার ছবি / থাম্বনেইল (JPG / PNG / WebP)
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={(e) => handleCoverSelect(e.target.files?.[0] ?? null)}
+                      className="mt-1 block w-full text-xs"
+                    />
+                  </label>
+                  <input
+                    value={coverUrlInput}
+                    onChange={(e) => setCoverUrlInput(e.target.value)}
+                    placeholder="অথবা কভার ছবির লিংক (https://...)"
+                    className={inputCls}
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="border border-dashed border-sky-700 bg-white rounded-xl p-3 text-xs space-y-1.5">
+              <label className="block font-semibold text-sky-950 cursor-pointer">
+                📄 সম্পূর্ণ বইয়ের একক মাস্টার PDF ফাইল (ঐচ্ছিক — পরে অধ্যায়ভিত্তিকও দেওয়া যাবে)
                 <input
                   type="file"
                   accept="application/pdf"
@@ -856,154 +1016,41 @@ function MultiChapterBookPublisher({
                   className="mt-1 block w-full text-xs"
                 />
               </label>
-            </div>
-            <div className="md:col-span-2">
-              <input value={attribution} onChange={(e) => setAttribution(e.target.value)} placeholder="সূত্র / লাইসেন্স / লেখকের অনুমতি নোট (ঐচ্ছিক)" className={inputCls} />
+              <input
+                value={masterPdfUrlInput}
+                onChange={(e) => setMasterPdfUrlInput(e.target.value)}
+                placeholder="অথবা ক্লাউড PDF লিংক পেস্ট করুন (https://...)"
+                className={inputCls}
+              />
             </div>
           </div>
-          <div className="flex flex-wrap gap-6 text-xs pt-1">
+
+          <div className="flex flex-wrap gap-5 text-xs pt-1">
             <label className="flex items-center gap-2 font-semibold cursor-pointer">
-              <input type="checkbox" checked={firstChapterFree} onChange={(e) => setFirstChapterFree(e.target.checked)} />
+              <input
+                type="checkbox"
+                checked={firstChapterFree}
+                onChange={(e) => setFirstChapterFree(e.target.checked)}
+              />
               ১ম অধ্যায় সবাইকে ফ্রি পড়তে দিন
             </label>
             <label className="flex items-center gap-2 font-semibold cursor-pointer">
-              <input type="checkbox" checked={permitted} onChange={(e) => setPermitted(e.target.checked)} />
+              <input
+                type="checkbox"
+                checked={createDefaultCircle}
+                onChange={(e) => setCreateDefaultCircle(e.target.checked)}
+              />
+              প্রথম স্টাডি সার্কেল (Batch #1) ও লাইভ সেশন রুম স্বয়ংক্রিয়ভাবে তৈরি করুন
+            </label>
+            <label className="flex items-center gap-2 font-semibold cursor-pointer">
+              <input
+                type="checkbox"
+                checked={permitted}
+                onChange={(e) => setPermitted(e.target.checked)}
+              />
               কপিরাইট / ওপেন-অ্যাক্সেস অনুমতি নিশ্চিত করা হয়েছে *
             </label>
           </div>
-        </div>
-
-        {/* Dynamic Multi-Chapter List */}
-        <div className="space-y-3">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-slate-800 uppercase">
-              ২. অধ্যায়সমূহ ({draftChapters.length} টি অধ্যায় প্রস্তুত)
-            </span>
-            <Btn variant="amber" onClick={addAnotherChapter}>
-              <Plus className="w-3.5 h-3.5" /> আরেকটি অধ্যায় যোগ করুন (অধ্যায় {draftChapters.length + 1})
-            </Btn>
-          </div>
-
-          {draftChapters.map((ch, idx) => {
-            const wCount = ch.text.trim().split(/\s+/).filter(Boolean).length;
-            return (
-              <div key={idx} className="border-2 border-emerald-800/20 bg-emerald-50/30 rounded-xl p-4 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span className="px-2.5 py-1 rounded-lg bg-[#0F5132] text-white text-xs font-bold">
-                      অধ্যায় {ch.chapterNo}
-                    </span>
-                    <select
-                      value={ch.contentMode}
-                      onChange={(e) => updateDraft(idx, { contentMode: e.target.value as ChapterContentMode })}
-                      className="border border-slate-300 rounded-lg px-2.5 py-1 text-xs bg-white font-semibold"
-                    >
-                      <option value="text">📝 সরাসরি টেক্সট</option>
-                      <option value="pdf">📄 শুধু PDF</option>
-                      <option value="hybrid">📚 টেক্সট + PDF</option>
-                    </select>
-                    <select
-                      value={ch.type}
-                      onChange={(e) => updateDraft(idx, { type: e.target.value as "standard" | "long" })}
-                      className="border border-slate-300 rounded-lg px-2.5 py-1 text-xs bg-white"
-                    >
-                      <option value="standard">Standard (৫২ নম্বর)</option>
-                      <option value="long">Long (৬১ নম্বর)</option>
-                    </select>
-                  </div>
-
-                  {draftChapters.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={() => removeDraftChapter(idx)}
-                      className="text-xs text-red-600 hover:underline font-semibold inline-flex items-center gap-1"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" /> সরান
-                    </button>
-                  )}
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
-                  <div className="md:col-span-2">
-                    <input
-                      value={ch.title}
-                      onChange={(e) => updateDraft(idx, { title: e.target.value })}
-                      placeholder={`অধ্যায় ${ch.chapterNo}-এর শিরোনাম`}
-                      className={inputCls}
-                    />
-                  </div>
-                  <div>
-                    <input
-                      type="number"
-                      min={1}
-                      value={ch.pages}
-                      onChange={(e) => updateDraft(idx, { pages: Math.max(1, Number(e.target.value) || 1) })}
-                      placeholder="পৃষ্ঠা সংখ্যা"
-                      className={inputCls}
-                    />
-                  </div>
-                </div>
-
-                {(ch.contentMode === "text" || ch.contentMode === "hybrid") && (
-                  <div className="space-y-1">
-                    <div className="flex justify-between text-xs">
-                      <span className="font-semibold text-[#0F5132]">পাঠ্য ({wCount} শব্দ)</span>
-                      <label className="underline cursor-pointer text-[#0F5132] font-semibold">
-                        📂 .txt / .md ফাইল নিন
-                        <input
-                          type="file"
-                          accept=".txt,.md,text/plain"
-                          onChange={async (e) => {
-                            const f = e.target.files?.[0];
-                            if (f) updateDraft(idx, { text: await f.text() });
-                          }}
-                          className="hidden"
-                        />
-                      </label>
-                    </div>
-                    <textarea
-                      rows={4}
-                      value={ch.text}
-                      onChange={(e) => updateDraft(idx, { text: e.target.value })}
-                      placeholder={`অধ্যায় ${ch.chapterNo}-এর সম্পূর্ণ টেক্সট পেস্ট করুন...`}
-                      className={`${inputCls} text-xs bg-white`}
-                    />
-                  </div>
-                )}
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs">
-                  {(ch.contentMode === "pdf" || ch.contentMode === "hybrid") && (
-                    <label className="border border-dashed border-sky-700 bg-white rounded-lg p-2 cursor-pointer">
-                      📄 অধ্যায় {ch.chapterNo}-এর আলাদা PDF ফাইল (ঐচ্ছিক, মূল বইয়ের PDF না থাকলে দিন)
-                      <input
-                        type="file"
-                        accept="application/pdf"
-                        onChange={(e) => updateDraft(idx, { chapterPdfFile: e.target.files?.[0] ?? null })}
-                        className="mt-1 block w-full text-[11px]"
-                      />
-                    </label>
-                  )}
-                  <label className="border border-dashed border-amber-700 bg-white rounded-lg p-2 cursor-pointer">
-                    🎧 অধ্যায় {ch.chapterNo}-এর অডিও MP3/WAV (ঐচ্ছিক)
-                    <input
-                      type="file"
-                      accept="audio/*"
-                      onChange={(e) => updateDraft(idx, { audioFile: e.target.files?.[0] ?? null })}
-                      className="mt-1 block w-full text-[11px]"
-                    />
-                  </label>
-                </div>
-              </div>
-            );
-          })}
-
-          <button
-            type="button"
-            onClick={addAnotherChapter}
-            className="w-full py-2.5 rounded-xl border-2 border-dashed border-emerald-700/50 hover:bg-emerald-50 text-[#0F5132] text-xs font-bold transition"
-          >
-            + আরেকটি অধ্যায় যোগ করুন (অধ্যায় {draftChapters.length + 1})
-          </button>
         </div>
 
         {progressMsg && (
@@ -1012,8 +1059,8 @@ function MultiChapterBookPublisher({
           </div>
         )}
 
-        <Btn type="submit" busy={busy} className="w-full py-2.5 text-sm">
-          ☁️ বই এবং সব ({draftChapters.length} টি) অধ্যায় একসাথে সার্ভারে প্রকাশ করুন
+        <Btn type="submit" busy={busy} className="w-full py-3 text-sm font-extrabold shadow-md">
+          <Save className="w-4 h-4" /> 💾 মূল বই সেভ করুন (ধাপ ১ — এরপর ধাপ ২-এ অধ্যায় যোগ করুন)
         </Btn>
       </form>
     </Card>
@@ -1021,7 +1068,7 @@ function MultiChapterBookPublisher({
 }
 
 /* ============================================================================
-   2. UNIFIED CHAPTER 1..N UPLOADER & READ-ALONG STUDIO
+   2. STEP 2 — UNIFIED CHAPTER 1..N UPLOADER (PDF + DIRECT .MD TEXT + AUDIO)
 ============================================================================ */
 function MultiChapterStudio({
   books,
@@ -1030,6 +1077,7 @@ function MultiChapterStudio({
   selectedChapterNo,
   onSelectBook,
   onSelectChapterNo,
+  onUnsavedChange,
   notify,
   onSaved,
 }: {
@@ -1039,10 +1087,12 @@ function MultiChapterStudio({
   selectedChapterNo: number;
   onSelectBook: (id: string) => void;
   onSelectChapterNo: (no: number) => void;
+  onUnsavedChange?: (hasUnsaved: boolean) => void;
   notify: TabProps["notify"];
   onSaved: () => void;
 }) {
   const bookId = selectedBookId || books[0]?.id || "";
+  const selectedBook = useMemo(() => books.find((b) => b.id === bookId), [books, bookId]);
   const bookChs = useMemo(() => chaptersByBook[bookId] ?? [], [chaptersByBook, bookId]);
   const nextNewChNo = useMemo(
     () => bookChs.reduce((mx, c) => Math.max(mx, c.chapter_no), 0) + 1,
@@ -1051,7 +1101,7 @@ function MultiChapterStudio({
 
   const [chapterTitle, setChapterTitle] = useState("");
   const [chapterType, setChapterType] = useState<"standard" | "long">("standard");
-  const [contentMode, setContentMode] = useState<ChapterContentMode>("text");
+  const [contentMode, setContentMode] = useState<ChapterContentMode>("hybrid");
   const [totalPages, setTotalPages] = useState(12);
   const [text, setText] = useState("");
   const [chapterPdfUrl, setChapterPdfUrl] = useState("");
@@ -1067,6 +1117,7 @@ function MultiChapterStudio({
   const [writingPrompt, setWritingPrompt] = useState("");
   const [minWords, setMinWords] = useState(500);
   const [maxWords, setMaxWords] = useState(700);
+  const [dirtyText, setDirtyText] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -1076,7 +1127,7 @@ function MultiChapterStudio({
     if (existing) {
       setChapterTitle(existing.title);
       setChapterType(existing.type === "long" ? "long" : "standard");
-      setContentMode(existing.content_mode ?? (existing.full_text_content ? "text" : "pdf"));
+      setContentMode(existing.content_mode ?? "hybrid");
       setTotalPages(existing.total_pages || 12);
       setText(existing.full_text_content ?? "");
       setChapterPdfUrl(existing.chapter_pdf_url ?? "");
@@ -1094,10 +1145,11 @@ function MultiChapterStudio({
       setMinWords(existing.writing_min_words ?? 500);
       setMaxWords(existing.writing_max_words ?? 700);
       setAnchorsMs({});
+      setDirtyText(false);
     } else {
       setChapterTitle(`অধ্যায় ${selectedChapterNo}`);
       setChapterType("standard");
-      setContentMode("text");
+      setContentMode("hybrid");
       setTotalPages(12);
       setText("");
       setChapterPdfUrl("");
@@ -1110,8 +1162,18 @@ function MultiChapterStudio({
       setMinWords(500);
       setMaxWords(700);
       setAnchorsMs({});
+      setDirtyText(false);
     }
   }, [bookId, selectedChapterNo, bookChs]);
+
+  const hasUnsavedChapterDraft = Boolean(chapterPdfFile || audioFile || dirtyText);
+
+  useEffect(() => {
+    onUnsavedChange?.(hasUnsavedChapterDraft);
+    return () => {
+      onUnsavedChange?.(false);
+    };
+  }, [hasUnsavedChapterDraft, onUnsavedChange]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -1158,6 +1220,7 @@ function MultiChapterStudio({
       const raw = await f.text();
       const parsed = parseSubtitleToWordTimestamps(raw);
       setText(parsed.text);
+      setDirtyText(true);
       setImportedCues(parsed.cues);
       const lastEnd = parsed.cues[parsed.cues.length - 1]?.e ?? durationMs;
       setDurationMs(Math.max(durationMs, lastEnd));
@@ -1171,6 +1234,7 @@ function MultiChapterStudio({
     const el = audioRef.current;
     const ms = el ? Math.round(el.currentTime * 1000) : currentMs;
     setImportedCues(null);
+    setDirtyText(true);
     setAnchorsMs((prev) => ({ ...prev, [pIdx]: ms }));
   };
 
@@ -1184,10 +1248,29 @@ function MultiChapterStudio({
 
   const saveChapter = async () => {
     if (!bookId) return;
-    if ((contentMode === "text" || contentMode === "hybrid") && !text.trim()) {
-      notify("অধ্যায়ের টেক্সট লিখুন বা .txt/.md ফাইল দিন (অথবা 'শুধু PDF' মোড বেছে নিন)।", "err");
+    const hasText = text.trim().length > 0;
+    const hasPdf = Boolean(chapterPdfFile || chapterPdfUrl.trim() || selectedBook?.pdf_url?.trim());
+
+    if (!hasText && !hasPdf && !audioFile && !audioUrl.trim()) {
+      notify(
+        "অধ্যায়ের জন্য অন্তত PDF ফাইল আপলোড করুন অথবা নিচে সরাসরি Markdown (.md) / টেক্সট কপি-পেস্ট করুন।",
+        "err"
+      );
       return;
     }
+
+    // Automatically resolve the cleanest content mode so neither PDF-only nor Markdown-only saves ever fail
+    let effectiveMode: ChapterContentMode = contentMode;
+    if (contentMode === "hybrid") {
+      if (hasText && hasPdf) effectiveMode = "hybrid";
+      else if (hasText) effectiveMode = "text";
+      else if (hasPdf) effectiveMode = "pdf";
+    } else if (contentMode === "text" && !hasText && hasPdf) {
+      effectiveMode = "pdf";
+    } else if (contentMode === "pdf" && hasText && !hasPdf) {
+      effectiveMode = "text";
+    }
+
     setBusy(true);
     try {
       let finalChPdf = chapterPdfUrl;
@@ -1209,7 +1292,7 @@ function MultiChapterStudio({
         p_chapter_no: selectedChapterNo,
         p_title: chapterTitle.trim() || `অধ্যায় ${selectedChapterNo}`,
         p_type: chapterType,
-        p_content_mode: contentMode,
+        p_content_mode: effectiveMode,
         p_full_text_content: text.trim(),
         p_chapter_pdf_url: finalChPdf,
         p_total_pages: totalPages,
@@ -1225,6 +1308,8 @@ function MultiChapterStudio({
 
       setChapterPdfFile(null);
       setAudioFile(null);
+      setDirtyText(false);
+      onUnsavedChange?.(false);
       notify(`✓ অধ্যায় ${selectedChapterNo} সফলভাবে সার্ভারে সংরক্ষিত হয়েছে!`);
       onSaved();
     } catch (er) {
@@ -1239,6 +1324,27 @@ function MultiChapterStudio({
 
   return (
     <Card className="space-y-4 border-2 border-emerald-800/20">
+      {/* Top Action Header with Save Button */}
+      <div className="flex flex-wrap items-center justify-between gap-3 pb-2 border-b border-slate-200">
+        <div>
+          <h3 className="text-base font-bold text-[#0F5132]">
+            📑 ধাপ ২: অধ্যায় আপলোডার — PDF আপলোড + সরাসরি Markdown (.md) টেক্সট কপি-পেস্ট + অডিও সিঙ্ক
+          </h3>
+          <p className="text-xs text-slate-600">
+            নিচে যেকোনো অধ্যায়ে <strong>PDF ফাইল</strong> আপলোড করুন, অথবা সরাসরি <strong>Markdown (.md) / টেক্সট কপি-পেস্ট</strong> করুন (অথবা দুটোই একসাথে দিন)।
+          </p>
+        </div>
+        <Btn onClick={saveChapter} busy={busy} className="px-5 py-2.5 text-sm font-extrabold shadow">
+          <Save className="w-4 h-4" /> 💾 অধ্যায় {selectedChapterNo} সংরক্ষণ করুন
+        </Btn>
+      </div>
+
+      {hasUnsavedChapterDraft && (
+        <div className="rounded-xl bg-amber-50 border border-amber-300 px-3.5 py-2 text-xs text-amber-950 font-semibold">
+          🟡 অধ্যায় {selectedChapterNo}-এ অসংরক্ষিত ফাইল বা টেক্সট আছে — সেভ করতে <strong>“💾 অধ্যায় {selectedChapterNo} সংরক্ষণ করুন”</strong> বাটনে ক্লিক করুন।
+        </div>
+      )}
+
       {/* Book Picker + Visual Chapter Tabs + "+ Add Next Chapter" */}
       <div className="space-y-3 bg-slate-50 border border-slate-200 rounded-xl p-3.5">
         <div className="grid grid-cols-1 md:grid-cols-3 gap-2 items-center">
@@ -1253,11 +1359,11 @@ function MultiChapterStudio({
             </select>
           </div>
           <div>
-            <label className="text-[11px] font-bold text-slate-600">কনটেন্ট মোড</label>
+            <label className="text-[11px] font-bold text-slate-600">রিডার ডিসপ্লে মোড (অটোমেটিক)</label>
             <select value={contentMode} onChange={(e) => setContentMode(e.target.value as ChapterContentMode)} className={`${inputCls} bg-white`}>
+              <option value="hybrid">📚 হাইব্রিড / অটো (PDF + .md টেক্সট উভয়ই)</option>
               <option value="text">📝 সরাসরি টেক্সট (Read-Along)</option>
               <option value="pdf">📄 শুধু PDF (অধ্যায় PDF)</option>
-              <option value="hybrid">📚 হাইব্রিড (টেক্সট + PDF)</option>
             </select>
           </div>
         </div>
@@ -1314,7 +1420,14 @@ function MultiChapterStudio({
       <div className="grid grid-cols-1 md:grid-cols-4 gap-2">
         <div className="md:col-span-2">
           <label className="text-xs font-semibold">অধ্যায় {selectedChapterNo}-এর শিরোনাম</label>
-          <input value={chapterTitle} onChange={(e) => setChapterTitle(e.target.value)} className={inputCls} />
+          <input
+            value={chapterTitle}
+            onChange={(e) => {
+              setChapterTitle(e.target.value);
+              setDirtyText(true);
+            }}
+            className={inputCls}
+          />
         </div>
         <div>
           <label className="text-xs font-semibold">অধ্যায়ের ধরন</label>
@@ -1329,21 +1442,22 @@ function MultiChapterStudio({
         </div>
       </div>
 
-      {/* File Upload Strip: Chapter PDF + Chapter Audio + .txt / .srt */}
+      {/* File Upload Strip: Chapter PDF + Chapter Audio ALWAYS AVAILABLE */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-        {(contentMode === "pdf" || contentMode === "hybrid") && (
-          <label className="border border-dashed border-sky-700 bg-sky-50/40 rounded-xl p-3 cursor-pointer space-y-1">
-            <div className="font-bold text-sky-950">
-              📄 অধ্যায় {selectedChapterNo}-এর আলাদা PDF আপলোড {chapterPdfUrl ? "(✓ পূর্বের PDF আছে)" : ""}
-            </div>
-            <input
-              type="file"
-              accept="application/pdf"
-              onChange={(e) => setChapterPdfFile(e.target.files?.[0] ?? null)}
-              className="block w-full text-[11px]"
-            />
-          </label>
-        )}
+        <label className="border border-dashed border-sky-700 bg-sky-50/40 rounded-xl p-3 cursor-pointer space-y-1">
+          <div className="font-bold text-sky-950">
+            📄 অধ্যায় {selectedChapterNo}-এর আলাদা PDF আপলোড {chapterPdfUrl ? "(✓ পূর্বের PDF আছে)" : "(ঐচ্ছিক)"}
+          </div>
+          <input
+            type="file"
+            accept="application/pdf"
+            onChange={(e) => setChapterPdfFile(e.target.files?.[0] ?? null)}
+            className="block w-full text-[11px]"
+          />
+          {chapterPdfFile && (
+            <div className="text-[11px] font-bold text-emerald-800">✓ নির্বাচিত: {chapterPdfFile.name}</div>
+          )}
+        </label>
         <label className="border border-dashed border-amber-700 bg-amber-50/40 rounded-xl p-3 cursor-pointer space-y-1">
           <div className="font-bold text-amber-950">
             🎧 অধ্যায় {selectedChapterNo}-এর MP3/WAV অডিও {audioUrl ? "(✓ পূর্বের অডিও আছে)" : "(ঐচ্ছিক)"}
@@ -1354,137 +1468,140 @@ function MultiChapterStudio({
             onChange={(e) => onSelectAudioFile(e.target.files?.[0] ?? null)}
             className="block w-full text-[11px]"
           />
+          {audioFile && (
+            <div className="text-[11px] font-bold text-emerald-800">✓ নির্বাচিত: {audioFile.name}</div>
+          )}
         </label>
       </div>
 
-      {/* Text & Live Word-by-Word Timestamp Studio */}
-      {(contentMode === "text" || contentMode === "hybrid") && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <div className="space-y-1.5">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <label className="font-semibold text-slate-700">
-                ✍️ অধ্যায় {selectedChapterNo}-এর মূল পাঠ্য ({cues.length}টি শব্দ)
+      {/* Direct Markdown (.md) / Text Copy-Paste & Live Word-by-Word Timestamp Studio ALWAYS AVAILABLE */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <label className="font-semibold text-slate-700">
+              ✍️ অধ্যায় {selectedChapterNo}-এর মূল পাঠ্য / Markdown (.md) কপি-পেস্ট ({cues.length}টি শব্দ)
+            </label>
+            <div className="flex items-center gap-2">
+              <label className="px-2 py-1 rounded bg-slate-100 hover:bg-slate-200 cursor-pointer font-semibold">
+                📂 .txt / .md লোড
+                <input
+                  type="file"
+                  accept=".txt,.md,text/plain,text/markdown"
+                  onChange={async (e) => {
+                    const f = e.target.files?.[0];
+                    if (f) {
+                      setImportedCues(null);
+                      setText(await f.text());
+                      setDirtyText(true);
+                    }
+                  }}
+                  className="hidden"
+                />
               </label>
-              <div className="flex items-center gap-2">
-                <label className="px-2 py-1 rounded bg-slate-100 hover:bg-slate-200 cursor-pointer font-semibold">
-                  📂 .txt / .md লোড
-                  <input
-                    type="file"
-                    accept=".txt,.md,text/plain"
-                    onChange={async (e) => {
-                      const f = e.target.files?.[0];
-                      if (f) {
-                        setImportedCues(null);
-                        setText(await f.text());
-                      }
-                    }}
-                    className="hidden"
-                  />
-                </label>
-                <label className="px-2 py-1 rounded bg-amber-100 hover:bg-amber-200 text-amber-950 cursor-pointer font-semibold">
-                  ⏱️ .srt / .vtt ইমপোর্ট
-                  <input
-                    type="file"
-                    accept=".srt,.vtt,.json,text/plain"
-                    onChange={(e) => onImportSubtitleFile(e.target.files?.[0] ?? null)}
-                    className="hidden"
-                  />
-                </label>
-              </div>
+              <label className="px-2 py-1 rounded bg-amber-100 hover:bg-amber-200 text-amber-950 cursor-pointer font-semibold">
+                ⏱️ .srt / .vtt ইমপোর্ট
+                <input
+                  type="file"
+                  accept=".srt,.vtt,.json,text/plain"
+                  onChange={(e) => onImportSubtitleFile(e.target.files?.[0] ?? null)}
+                  className="hidden"
+                />
+              </label>
             </div>
-            <textarea
-              rows={10}
-              value={text}
-              onChange={(e) => {
-                setImportedCues(null);
-                setText(e.target.value);
-              }}
-              placeholder="এখানে অধ্যায়ের সম্পূর্ণ টেক্সট লিখুন বা পেস্ট করুন..."
-              className={`${inputCls} text-xs leading-relaxed`}
-            />
+          </div>
+          <textarea
+            rows={10}
+            value={text}
+            onChange={(e) => {
+              setImportedCues(null);
+              setText(e.target.value);
+              setDirtyText(true);
+            }}
+            placeholder="এখানে অধ্যায়ের সম্পূর্ণ টেক্সট বা Markdown (.md) সরাসরি লিখুন বা কপি-পেস্ট করুন..."
+            className={`${inputCls} text-xs leading-relaxed`}
+          />
+        </div>
+
+        <div className="space-y-2 bg-slate-50 border border-slate-200 rounded-xl p-3 flex flex-col">
+          <div className="flex flex-wrap justify-between items-center gap-2">
+            <span className="text-xs font-bold text-[#0F5132]">
+              ▶️ শব্দে-শব্দে টাইমস্ট্যাম্প প্রিভিউ • {formatTimestampMs(currentMs)}
+            </span>
+            {Object.keys(anchorsMs).length > 0 && (
+              <button type="button" onClick={() => setAnchorsMs({})} className="text-[11px] underline text-slate-600">
+                অটো টাইমলাইনে রিসেট
+              </button>
+            )}
           </div>
 
-          <div className="space-y-2 bg-slate-50 border border-slate-200 rounded-xl p-3 flex flex-col">
-            <div className="flex flex-wrap justify-between items-center gap-2">
-              <span className="text-xs font-bold text-[#0F5132]">
-                ▶️ শব্দে-শব্দে টাইমস্ট্যাম্প প্রিভিউ • {formatTimestampMs(currentMs)}
-              </span>
-              {Object.keys(anchorsMs).length > 0 && (
-                <button type="button" onClick={() => setAnchorsMs({})} className="text-[11px] underline text-slate-600">
-                  অটো টাইমলাইনে রিসেট
-                </button>
-              )}
-            </div>
+          {activeSrc ? (
+            <audio
+              ref={audioRef}
+              controls
+              src={activeSrc}
+              onLoadedMetadata={(e) => {
+                const dur = e.currentTarget.duration;
+                if (Number.isFinite(dur) && dur > 0) setDurationMs(Math.round(dur * 1000));
+              }}
+              onTimeUpdate={(e) => setCurrentMs(Math.round(e.currentTarget.currentTime * 1000))}
+              className="w-full h-9"
+            />
+          ) : (
+            <p className="text-[11px] text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+              MP3 না দিলেও অ্যান্ড্রয়েড অ্যাপে ফোনের বিল্ট-ইন ভয়েস (TTS) দিয়ে শব্দে-শব্দে হাইলাইট কাজ করবে।
+            </p>
+          )}
 
-            {activeSrc ? (
-              <audio
-                ref={audioRef}
-                controls
-                src={activeSrc}
-                onLoadedMetadata={(e) => {
-                  const dur = e.currentTarget.duration;
-                  if (Number.isFinite(dur) && dur > 0) setDurationMs(Math.round(dur * 1000));
-                }}
-                onTimeUpdate={(e) => setCurrentMs(Math.round(e.currentTarget.currentTime * 1000))}
-                className="w-full h-9"
-              />
+          <div className="max-h-56 overflow-y-auto space-y-2 pr-1 text-sm leading-relaxed">
+            {paragraphs.length === 0 ? (
+              <p className="text-xs text-slate-400 py-8 text-center">টেক্সট দিলেই এখানে টাইমস্ট্যাম্প প্রিভিউ দেখাবে।</p>
             ) : (
-              <p className="text-[11px] text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
-                MP3 না দিলেও অ্যান্ড্রয়েড অ্যাপে ফোনের বিল্ট-ইন ভয়েস (TTS) দিয়ে শব্দে-শব্দে হাইলাইট কাজ করবে।
-              </p>
-            )}
-
-            <div className="max-h-56 overflow-y-auto space-y-2 pr-1 text-sm leading-relaxed">
-              {paragraphs.length === 0 ? (
-                <p className="text-xs text-slate-400 py-8 text-center">টেক্সট দিলেই এখানে টাইমস্ট্যাম্প প্রিভিউ দেখাবে।</p>
-              ) : (
-                paragraphs.map((_, pIdx) => {
-                  const items = cuesByParagraph[pIdx] ?? [];
-                  const firstCueMs = items[0]?.cue.s ?? 0;
-                  const isAnchored = anchorsMs[pIdx] !== undefined;
-                  return (
-                    <div key={pIdx} className="bg-white border border-slate-200 rounded-lg p-2.5 space-y-1">
-                      <div className="flex justify-between items-center text-[11px]">
+              paragraphs.map((_, pIdx) => {
+                const items = cuesByParagraph[pIdx] ?? [];
+                const firstCueMs = items[0]?.cue.s ?? 0;
+                const isAnchored = anchorsMs[pIdx] !== undefined;
+                return (
+                  <div key={pIdx} className="bg-white border border-slate-200 rounded-lg p-2.5 space-y-1">
+                    <div className="flex justify-between items-center text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => seekToMs(firstCueMs)}
+                        className="px-2 py-0.5 rounded bg-emerald-50 text-[#0F5132] font-mono font-bold"
+                      >
+                        ▶ {formatTimestampMs(firstCueMs)}
+                      </button>
+                      {activeSrc && (
                         <button
                           type="button"
-                          onClick={() => seekToMs(firstCueMs)}
-                          className="px-2 py-0.5 rounded bg-emerald-50 text-[#0F5132] font-mono font-bold"
+                          onClick={() => markParagraphHere(pIdx)}
+                          className={`px-2 py-0.5 rounded font-semibold ${
+                            isAnchored ? "bg-amber-300 text-slate-950" : "bg-slate-100 hover:bg-slate-200 text-slate-700"
+                          }`}
                         >
-                          ▶ {formatTimestampMs(firstCueMs)}
+                          {isAnchored ? `✓ সিঙ্কড (${formatTimestampMs(anchorsMs[pIdx])})` : "⏱️ এখানে সিঙ্ক করুন"}
                         </button>
-                        {activeSrc && (
-                          <button
-                            type="button"
-                            onClick={() => markParagraphHere(pIdx)}
-                            className={`px-2 py-0.5 rounded font-semibold ${
-                              isAnchored ? "bg-amber-300 text-slate-950" : "bg-slate-100 hover:bg-slate-200 text-slate-700"
-                            }`}
-                          >
-                            {isAnchored ? `✓ সিঙ্কড (${formatTimestampMs(anchorsMs[pIdx])})` : "⏱️ এখানে সিঙ্ক করুন"}
-                          </button>
-                        )}
-                      </div>
-                      <p className="text-xs leading-6 text-slate-800">
-                        {items.map(({ cue, globalIdx }) => (
-                          <span
-                            key={globalIdx}
-                            onClick={() => seekToMs(cue.s)}
-                            className={`cursor-pointer rounded px-0.5 ${
-                              globalIdx === activeWordIdx ? "bg-amber-300 text-slate-950 font-bold" : "hover:bg-emerald-100"
-                            }`}
-                          >
-                            {cue.w}{" "}
-                          </span>
-                        ))}
-                      </p>
+                      )}
                     </div>
-                  );
-                })
-              )}
-            </div>
+                    <p className="text-xs leading-6 text-slate-800">
+                      {items.map(({ cue, globalIdx }) => (
+                        <span
+                          key={globalIdx}
+                          onClick={() => seekToMs(cue.s)}
+                          className={`cursor-pointer rounded px-0.5 ${
+                            globalIdx === activeWordIdx ? "bg-amber-300 text-slate-950 font-bold" : "hover:bg-emerald-100"
+                          }`}
+                        >
+                          {cue.w}{" "}
+                        </span>
+                      ))}
+                    </p>
+                  </div>
+                );
+              })
+            )}
           </div>
         </div>
-      )}
+      </div>
 
       {/* Flash Notes & Writing Task Prompt Editor */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3 bg-slate-50 border border-slate-200 rounded-xl p-3.5">
@@ -1493,7 +1610,10 @@ function MultiChapterStudio({
           <textarea
             rows={3}
             value={flashNotesText}
-            onChange={(e) => setFlashNotesText(e.target.value)}
+            onChange={(e) => {
+              setFlashNotesText(e.target.value);
+              setDirtyText(true);
+            }}
             placeholder="পয়েন্ট ১&#10;পয়েন্ট ২"
             className={`${inputCls} text-xs bg-white`}
           />
@@ -1503,7 +1623,10 @@ function MultiChapterStudio({
           <textarea
             rows={2}
             value={writingPrompt}
-            onChange={(e) => setWritingPrompt(e.target.value)}
+            onChange={(e) => {
+              setWritingPrompt(e.target.value);
+              setDirtyText(true);
+            }}
             className={`${inputCls} text-xs bg-white`}
           />
           <div className="grid grid-cols-2 gap-2 text-xs">
@@ -1520,8 +1643,8 @@ function MultiChapterStudio({
       </div>
 
       <div className="flex flex-wrap gap-2">
-        <Btn onClick={saveChapter} busy={busy} className="flex-1 py-2.5 text-sm">
-          💾 {isCreatingNew ? `নতুন অধ্যায় ${selectedChapterNo} তৈরি ও সংরক্ষণ করুন` : `অধ্যায় ${selectedChapterNo}-এর সব পরিবর্তন সংরক্ষণ করুন`}
+        <Btn onClick={saveChapter} busy={busy} className="flex-1 py-3 text-sm font-extrabold shadow-md">
+          <Save className="w-4 h-4" /> 💾 {isCreatingNew ? `নতুন অধ্যায় ${selectedChapterNo} তৈরি ও সংরক্ষণ করুন` : `অধ্যায় ${selectedChapterNo}-এর সব পরিবর্তন সংরক্ষণ করুন`}
         </Btn>
       </div>
     </Card>
@@ -1695,11 +1818,13 @@ function TemplateImporter({
 ============================================================================ */
 function EditBookModal({
   book,
+  existingCategories,
   notify,
   onClose,
   onSaved,
 }: {
   book: BookRow;
+  existingCategories: string[];
   notify: TabProps["notify"];
   onClose: () => void;
   onSaved: () => void;
@@ -1707,6 +1832,10 @@ function EditBookModal({
   const [title, setTitle] = useState(book.title);
   const [author, setAuthor] = useState(book.author);
   const [category, setCategory] = useState(book.category);
+  const selectableCategories = useMemo(
+    () => buildBookCategoryOptions(existingCategories, category),
+    [existingCategories, category]
+  );
   const [price, setPrice] = useState(Number(book.physical_price_bdt) || 0);
   const [batchFee, setBatchFee] = useState(Number(book.batch_fee_bdt ?? 250));
   const [firstFree, setFirstFree] = useState(book.is_first_chapter_free);
@@ -1783,7 +1912,17 @@ function EditBookModal({
             </div>
             <div>
               <label className="font-semibold">ক্যাটাগরি</label>
-              <input value={category} onChange={(e) => setCategory(e.target.value)} className={inputCls} />
+              <select
+                value={category}
+                onChange={(e) => setCategory(e.target.value)}
+                className={`${inputCls} bg-white font-semibold`}
+              >
+                {selectableCategories.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </select>
             </div>
             <div>
               <label className="font-semibold">হার্ডকপি মূল্য (৳)</label>
